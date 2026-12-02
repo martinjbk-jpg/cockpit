@@ -407,6 +407,9 @@ body.focus-open{overflow:hidden}
 .oprog{display:flex;align-items:center;gap:10px}
 .oprog .bar{flex:1;margin:0}
 .donelist .task{opacity:.7}
+.oideas{border-top:1px dashed var(--line);padding-top:8px}
+.oideas .isub{margin:0 0 2px}
+.oadd{display:flex;flex-wrap:wrap;gap:0 22px}
 
 /* Idées */
 .view-head{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap}
@@ -673,7 +676,12 @@ textarea.in{resize:vertical;min-height:48px}
   /* Données */
   function mkTask(p) { return { id: uid(), title: p.title, d: p.d, th: p.th || null, due: p.due || null, dur: p.dur || null, obj: p.obj || null, done: !!p.done, doneAt: p.done ? nowIso() : null, ex: !!p.ex, created: nowIso(), upd: nowIso() }; }
   function mkNote(text, ex) { return { id: uid(), text: text, ex: !!ex, created: nowIso(), upd: nowIso() }; }
-  function mkIdea(p) { return { id: uid(), text: p.text, d: p.d, th: p.th || null, ex: !!p.ex, created: nowIso(), upd: nowIso() }; }
+  function mkIdea(p) {   // obj (objectif qui la range) et notes : absents si vides (02/12), rien ne change pour les anciennes idées
+    const x = { id: uid(), text: p.text, d: p.d, th: p.th || null, ex: !!p.ex, created: p.created || nowIso(), upd: nowIso() };
+    if (p.obj) x.obj = p.obj;
+    if (p.notes) x.notes = p.notes;
+    return x;
+  }
   function mkObj(p) { return { id: uid(), title: p.title, d: p.d, th: p.th || null, due: p.due || null, ex: !!p.ex, created: nowIso(), upd: nowIso() }; }
   function mkTheme(d, label) { return { id: uid(), d: d, label: label, created: nowIso(), upd: nowIso() }; }
   function defaultThemesFor(domains) {
@@ -751,6 +759,7 @@ textarea.in{resize:vertical;min-height:48px}
     s.tasks.forEach((t) => { if (exObj.has(t.obj)) { t.obj = null; t.upd = nowIso(); } });
     s.notes = s.notes.filter((n) => !n.ex);
     s.ideas = s.ideas.filter((i) => !i.ex);
+    s.ideas.forEach((i) => { if (exObj.has(i.obj)) { delete i.obj; i.upd = nowIso(); } });
   }
 
   const ordOf = (x) => (typeof x.o === "number" && isFinite(x.o) ? x.o : undefined);
@@ -794,11 +803,15 @@ textarea.in{resize:vertical;min-height:48px}
     const fixTh = (th, dd) => (th && thDom.get(th) === dd ? th : null);
     s.notes = (Array.isArray(d.notes) ? d.notes : []).filter((x) => x && str(x.text, 4000).trim())
       .map((x) => Object.assign(base(x), { text: str(x.text, 4000) }));
-    s.ideas = (Array.isArray(d.ideas) ? d.ideas : []).filter((x) => x && str(x.text, 2000).trim())
-      .map((x) => { const dd = fixD(x.d); return Object.assign(base(x), { text: str(x.text, 2000), d: dd, th: fixTh(x.th, dd) }); });
     s.objectives = (Array.isArray(d.objectives) ? d.objectives : []).filter((x) => x && str(x.title, 300).trim())
       .map((x) => { const dd = fixD(x.d); return Object.assign(base(x), { title: str(x.title, 300), d: dd, th: fixTh(x.th, dd), due: validIso(x.due) }); });
     const objIds = new Set(s.objectives.map((o) => o.id));
+    s.ideas = (Array.isArray(d.ideas) ? d.ideas : []).filter((x) => x && str(x.text, 2000).trim())
+      .map((x) => {
+        const dd = fixD(x.d);
+        return Object.assign(base(x), { text: str(x.text, 2000), d: dd, th: fixTh(x.th, dd),
+          obj: objIds.has(x.obj) ? x.obj : undefined, notes: str(x.notes, 20000) || undefined });   // absents si vides
+      });
     s.tasks = (Array.isArray(d.tasks) ? d.tasks : []).filter((x) => x && str(x.title, 300).trim())
       .map((x) => {
         const dd = fixD(x.d);
@@ -1563,7 +1576,7 @@ textarea.in{resize:vertical;min-height:48px}
 
     /* Notes de la tâche : pour une tâche existante, enregistrées pendant la frappe (rien à perdre en réunion) */
     const notesIn = h("textarea", { id: "f-notes", class: "in notes-in", rows: "5", placeholder: "Sujets à aborder, angles, ce qui s'est dit…" });
-    notesIn.value = (task && task.notes) || "";
+    notesIn.value = (task ? task.notes : preset.notes) || "";   // preset.notes : idée transformée en tâche, ses notes suivent
     const setNotes = (x, v) => { if (v) x.notes = v; else delete x.notes; };
     let notesTimer = null, notesSaved = false;
     const saveNotes = () => {
@@ -1649,6 +1662,31 @@ textarea.in{resize:vertical;min-height:48px}
     if (task) actions.push(h("span", { class: "spacer" }), dangerButton("Supprimer", delLabel, () => {
       S.tasks = S.tasks.filter((x) => x !== task); save(); closeSheet(); renderAll(); toast("Tâche supprimée");
     }));
+    /* Transformer en idée (02/12) : pour une tâche qui sert surtout à prendre des notes (réunion de bureau…). Garde titre, notes,
+       domaine, thème et objectif (valeurs de la fiche) ; perd échéance, créneau d'agenda, durée prévue et temps passé (confirmation si temps compté). */
+    let toIdea = null;
+    if (task) {
+      toIdea = h("button", { type: "button", class: "act small", id: "f-toidea" }, "Transformer en idée");
+      let armed = false, tmr = null;
+      toIdea.addEventListener("click", () => {
+        if (!S.tasks.includes(task)) return;
+        const sp = spent(task);
+        if (sp && !armed) {
+          armed = true; toIdea.textContent = "Confirmer : efface " + durLabel(sp) + " de temps passé"; toIdea.classList.add("danger", "armed");
+          tmr = setTimeout(() => { armed = false; toIdea.textContent = "Transformer en idée"; toIdea.classList.remove("danger", "armed"); }, 4000);
+          return;
+        }
+        clearTimeout(tmr);
+        clearTimeout(notesTimer); notesTimer = null;
+        const obj = st.obj && S.objectives.find((x) => x.id === st.obj) ? st.obj : null;
+        const i = mkIdea({ text: (titleIn.value.trim() || task.title).slice(0, 2000), d: st.d, th: st.th, obj: obj, notes: notesIn.value.slice(0, 20000), created: task.created });
+        S.tasks = S.tasks.filter((x) => x !== task);
+        S.ideas.push(i);
+        save(); closeSheet(); renderAll();
+        const o = obj && S.objectives.find((x) => x.id === obj);
+        toast("Transformée en idée, rangée dans " + (o ? "l'objectif « " + o.title + " »" : scopeLabel(i)));
+      });
+    }
     const title = task ? "Modifier la tâche" : preset.fromNote ? "Transformer la note en tâche" : preset.fromIdea ? "Transformer l'idée en tâche" : "Nouvelle tâche";
     openSheet(title, [
       focusGo,
@@ -1660,7 +1698,8 @@ textarea.in{resize:vertical;min-height:48px}
       field("Objectif", [objSel], "f-obj"),
       field("Échéance", [dueRow, dateIn]),
       field("Dans l'agenda (facultatif)", [h("div", { class: "slot-row" }, slotDate, slotTime, unslot), slotErr, h("p", { class: "hint", text: "Quand tu comptes la faire. Tu peux aussi la glisser sur la grille de l'onglet Agenda." })]),
-      field("Durée prévue (facultatif)", [durRow])
+      field("Durée prévue (facultatif)", [durRow]),
+      toIdea ? field("C'est plutôt une note ?", [toIdea, h("p", { class: "hint", text: "Elle devient une idée : elle garde son titre, ses notes, son domaine, son thème et son objectif, et quitte l'agenda. L'échéance, la durée prévue et le temps passé ne sont pas repris." })]) : null
     ], actions);
     if (task) { sheetCloser = () => { saveNotes(); if (notesSaved || timeChanged) renderAll(); }; sheetFlush = saveNotes; }
     if (!task && !preset.title) setTimeout(() => titleIn.focus(), 60);
@@ -1680,27 +1719,38 @@ textarea.in{resize:vertical;min-height:48px}
     const dueRow = choiceRow([{ v: iso(addDays(today, 30)), label: "Dans 1 mois" }, { v: iso(addDays(today, 91)), label: "Dans 3 mois" }, { v: null, label: "Sans échéance" }], st.due, (v) => { st.due = v; dateIn.value = v || ""; });
     dateIn.addEventListener("change", () => { st.due = validIso(dateIn.value); dueRow.set(st.due); });
     const n = obj ? S.tasks.filter((t) => t.obj === obj.id).length : 0;
+    const ni = obj ? S.ideas.filter((i) => i.obj === obj.id).length : 0;
+    const srcIdea = preset.fromIdea ? S.ideas.find((i) => i.id === preset.fromIdea) : null;
     const saveBtn = h("button", { type: "button", class: "primary" }, obj ? "Enregistrer" : "Créer l'objectif");
     saveBtn.addEventListener("click", () => {
       const title = titleIn.value.trim();
       if (!title) { err.hidden = false; titleIn.focus(); return; }
+      let kept = false;
       if (obj) {
         Object.assign(obj, { title: title.slice(0, 300), d: st.d, th: st.th, due: st.due, upd: nowIso() });
-        S.tasks.forEach((t) => {
+        S.tasks.concat(S.ideas).forEach((t) => {   // ses tâches et ses idées suivent le domaine et le thème
           if (t.obj !== obj.id) return;
           if (t.d !== st.d) { t.d = st.d; t.th = null; }
           if (st.th) t.th = st.th;
           t.upd = nowIso();
         });
-      } else S.objectives.push(mkObj({ title: title.slice(0, 300), d: st.d, th: st.th, due: st.due }));
-      if (preset.fromIdea) removeIdea(preset.fromIdea);
+      } else {
+        const o = mkObj({ title: title.slice(0, 300), d: st.d, th: st.th, due: st.due });
+        S.objectives.push(o);
+        if (srcIdea && srcIdea.notes && S.ideas.includes(srcIdea)) {   // l'idée a des notes : gardée et rangée dans le nouvel objectif
+          Object.assign(srcIdea, { obj: o.id, d: o.d, th: o.th, upd: nowIso() });
+          kept = true;
+        }
+      }
+      if (preset.fromIdea && !kept) removeIdea(preset.fromIdea);
       save(); closeSheet(); renderAll();
-      toast(obj ? "Objectif modifié" : "Objectif créé : ajoute-lui des tâches depuis sa carte");
+      toast(obj ? "Objectif modifié" : kept ? "Objectif créé, l'idée et ses notes y sont rangées" : "Objectif créé : ajoute-lui des tâches depuis sa carte");
     });
     const actions = [saveBtn, cancelBtn()];
-    if (obj) actions.push(h("span", { class: "spacer" }), dangerButton("Supprimer", n ? "Confirmer (ses tâches restent)" : "Confirmer la suppression", () => {
+    if (obj) actions.push(h("span", { class: "spacer" }), dangerButton("Supprimer", n && ni ? "Confirmer (ses tâches et idées restent)" : n ? "Confirmer (ses tâches restent)" : ni ? "Confirmer (ses idées restent)" : "Confirmer la suppression", () => {
       S.objectives = S.objectives.filter((x) => x !== obj);
       S.tasks.forEach((t) => { if (t.obj === obj.id) { t.obj = null; t.upd = nowIso(); } });
+      S.ideas.forEach((i) => { if (i.obj === obj.id) { delete i.obj; i.upd = nowIso(); } });
       save(); closeSheet(); renderAll(); toast("Objectif supprimé");
     }));
     const nodes = [
@@ -1709,40 +1759,106 @@ textarea.in{resize:vertical;min-height:48px}
       field("Thème", [thF.el]),
       field("Échéance", [dueRow, dateIn])
     ];
-    if (obj) nodes.push(h("p", { class: "hint", text: n ? plural(n, "tâche rattachée.", "tâches rattachées.") + " Ajoute-en depuis la carte de l'objectif." : "Aucune tâche rattachée pour l'instant." }));
+    if (obj) nodes.push(h("p", { class: "hint", text: (n || ni ? [n ? plural(n, "tâche", "tâches") : "", ni ? plural(ni, "idée", "idées") : ""].filter(Boolean).join(" et ") + " dans cet objectif." : "Rien dans cet objectif pour l'instant.") + " Ajoute des tâches ou des idées depuis sa carte." }));
+    if (srcIdea && srcIdea.notes) nodes.push(h("p", { class: "hint", text: "L'idée a des notes : elle sera gardée et rangée dans le nouvel objectif." }));
     openSheet(obj ? "Modifier l'objectif" : preset.fromIdea ? "Transformer l'idée en objectif" : "Nouvel objectif", nodes, actions);
     if (!obj && !preset.title) setTimeout(() => titleIn.focus(), 60);
   }
 
   /* Idée : créer, modifier, supprimer */
-  function openIdeaDialog(idea, preset) {
+  function openIdeaDialog(idea, preset) {   // une idée sert aussi de note (réunion, pistes) : notes et objectif facultatifs, jamais dans l'agenda (02/12)
     preset = preset || {};
-    const st = idea ? { text: idea.text, d: idea.d, th: idea.th } : { text: preset.text || "", d: domainOrDefault(preset.d), th: preset.th || null };
-    const textIn = h("textarea", { id: "f-itext", class: "in", rows: "3", placeholder: "Ex. Proposer un afterwork avec un partenaire" });
+    const st = idea ? { text: idea.text, d: idea.d, th: idea.th, obj: idea.obj || null } : { text: preset.text || "", d: domainOrDefault(preset.d), th: preset.th || null, obj: preset.obj || null };
+    if (st.obj) { const o = S.objectives.find((x) => x.id === st.obj); if (o) { st.d = o.d; if (o.th) st.th = o.th; } else st.obj = null; }
+    const textIn = h("textarea", { id: "f-itext", class: "in", rows: "2", placeholder: "Ex. Proposer un afterwork avec un partenaire, ou Réunion de bureau du 2 décembre" });
     textIn.value = st.text;
     const err = h("p", { class: "err", hidden: true }, "Écris ton idée.");
-    const thF = themeField(st, null);
-    const domRow = choiceRow(domainChoices(), st.d, (v) => { st.d = v; thF.redraw(); });
+
+    /* Notes de l'idée : pour une idée existante, enregistrées pendant la frappe (comme celles d'une tâche) */
+    const notesIn = h("textarea", { id: "f-inotes", class: "in notes-in", rows: "6", placeholder: "Ce qui s'est dit, tes pistes, la suite…" });
+    notesIn.value = (idea ? idea.notes : preset.notes) || "";
+    const setNotes = (x, v) => { if (v) x.notes = v; else delete x.notes; };
+    let notesTimer = null, notesSaved = false;
+    const saveNotes = () => {
+      clearTimeout(notesTimer); notesTimer = null;
+      if (!idea || !S.ideas.includes(idea)) return;
+      const v = notesIn.value.slice(0, 20000);
+      if ((idea.notes || "") === v) return;
+      setNotes(idea, v); idea.upd = nowIso(); save(); notesSaved = true;
+    };
+    if (idea) {
+      notesIn.addEventListener("input", () => { clearTimeout(notesTimer); notesTimer = setTimeout(saveNotes, 700); });
+      notesIn.addEventListener("blur", saveNotes);
+    }
+
+    /* Objectif (facultatif) : il range l'idée dans sa carte ; domaine et thème suivent l'objectif, comme pour une tâche */
+    const objSel = h("select", { id: "f-iobj", class: "in" });
+    const fillObj = () => {
+      objSel.textContent = "";
+      objSel.append(h("option", { value: "" }, "Aucun objectif"));
+      const score = (o) => (o.d === st.d ? 0 : 2) + (st.th && o.th === st.th ? 0 : 1);
+      S.objectives.slice().sort((a, b) => (score(a) - score(b)) || a.title.localeCompare(b.title, "fr")).forEach((o) => {
+        const op = h("option", { value: o.id }, o.title + (o.d !== st.d ? " (" + dom(o.d).label + ")" : ""));
+        if (o.id === st.obj) op.selected = true;
+        objSel.append(op);
+      });
+    };
+    const thF = themeField(st, (v) => {
+      const o = st.obj && S.objectives.find((x) => x.id === st.obj);
+      if (o && o.th && o.th !== v) st.obj = null;
+      fillObj();
+    });
+    const domRow = choiceRow(domainChoices(), st.d, (v) => {
+      st.d = v;
+      const o = st.obj && S.objectives.find((x) => x.id === st.obj);
+      if (o && o.d !== v) st.obj = null;
+      thF.redraw();
+      fillObj();
+    });
+    fillObj();
+    objSel.addEventListener("change", () => {
+      st.obj = objSel.value || null;
+      const o = st.obj && S.objectives.find((x) => x.id === st.obj);
+      if (o) {
+        if (o.d !== st.d) { st.d = o.d; domRow.set(o.d); }
+        if (o.th) st.th = o.th;
+        thF.redraw();
+        fillObj();
+      }
+    });
+
     const saveBtn = h("button", { type: "button", class: "primary" }, idea ? "Enregistrer" : "Ajouter l'idée");
     saveBtn.addEventListener("click", () => {
       const text = textIn.value.trim();
       if (!text) { err.hidden = false; textIn.focus(); return; }
+      const obj = st.obj && S.objectives.find((x) => x.id === st.obj) ? st.obj : null;
       const vals = { text: text.slice(0, 2000), d: st.d, th: st.th };
-      if (idea) Object.assign(idea, vals, { upd: nowIso() });
-      else S.ideas.push(mkIdea(vals));
+      const notes = notesIn.value.slice(0, 20000);
+      clearTimeout(notesTimer); notesTimer = null;
+      if (idea) {
+        Object.assign(idea, vals, { upd: nowIso() });
+        if (obj) idea.obj = obj; else delete idea.obj;
+        setNotes(idea, notes);
+      }
+      else S.ideas.push(mkIdea(Object.assign({ obj: obj, notes: notes, created: preset.created }, vals)));
       if (preset.fromNote) removeNote(preset.fromNote);
       save(); closeSheet(); renderAll();
-      toast(idea ? "Idée modifiée" : "Idée rangée dans " + scopeLabel(vals));
+      const o = obj && S.objectives.find((x) => x.id === obj);
+      toast(idea ? "Idée modifiée" : "Idée rangée dans " + (o ? "l'objectif « " + o.title + " »" : scopeLabel(vals)));
     });
     const actions = [saveBtn, cancelBtn()];
-    if (idea) actions.push(h("span", { class: "spacer" }), dangerButton("Supprimer", "Confirmer la suppression", () => {
+    if (idea) actions.push(h("span", { class: "spacer" }), dangerButton("Supprimer", () => (notesIn.value.trim() ? "Confirmer : efface aussi ses notes" : "Confirmer la suppression"), () => {
+      clearTimeout(notesTimer); notesTimer = null;
       removeIdea(idea.id); save(); closeSheet(); renderAll(); toast("Idée supprimée");
     }));
     openSheet(idea ? "Modifier l'idée" : preset.fromNote ? "Ranger la note en idée" : "Nouvelle idée", [
       field("Idée", [textIn, err], "f-itext"),
+      field("Notes", idea ? [notesIn, h("p", { class: "hint", text: "Enregistrées au fur et à mesure." })] : [notesIn], "f-inotes"),
       field("Domaine", [domRow]),
-      field("Thème", [thF.el])
+      field("Thème", [thF.el]),
+      field("Objectif (facultatif)", [objSel, h("p", { class: "hint", text: "L'idée apparaît dans la carte de l'objectif. Elle ne compte pas dans son avancement et ne va jamais dans l'agenda." })], "f-iobj")
     ], actions);
+    if (idea) { sheetCloser = () => { saveNotes(); if (notesSaved) renderAll(); }; sheetFlush = saveNotes; }
     if (!idea && !preset.text) setTimeout(() => textIn.focus(), 60);
   }
 
@@ -2113,7 +2229,7 @@ textarea.in{resize:vertical;min-height:48px}
   }
   function objStats(o) {
     const ts = S.tasks.filter((t) => t.obj === o.id);
-    return { total: ts.length, done: ts.filter((t) => t.done).length, tasks: ts };
+    return { total: ts.length, done: ts.filter((t) => t.done).length, tasks: ts, ideas: S.ideas.filter((i) => i.obj === o.id) };   // l'avancement ne compte que les tâches
   }
   function progressBar(color, done, total, label, big) {
     const p = total ? Math.round((done / total) * 100) : 0;
@@ -2129,8 +2245,8 @@ textarea.in{resize:vertical;min-height:48px}
     objs.forEach((o) => {
       const st = objStats(o);
       box.append(h("button", { type: "button", class: "row", "data-act": "theme-open", "data-d": o.d, "data-id": o.th || "" },
-        h("div", { class: "lbl" }, h("span", { class: "ttl", text: o.title }), h("span", { class: "val", text: st.total ? st.done + " / " + st.total : "0 tâche" })),
-        progressBar(dom(o.d).color, st.done, st.total, o.title, false)));
+        h("div", { class: "lbl" }, h("span", { class: "ttl", text: o.title }), h("span", { class: "val", text: st.total ? st.done + " / " + st.total : st.ideas.length ? plural(st.ideas.length, "idée", "idées") : "0 tâche" })),
+        st.total || !st.ideas.length ? progressBar(dom(o.d).color, st.done, st.total, o.title, false) : null));
     });
   }
   function renderDeadlines() {
@@ -2208,22 +2324,36 @@ textarea.in{resize:vertical;min-height:48px}
     const st = objStats(o), d = dom(o.d);
     const open = st.tasks.filter((x) => !x.done).sort(byKey), fin = st.tasks.filter((x) => x.done);
     const rowOpts = (x) => ({ noObj: true, noScope: x.d === o.d && (x.th || null) === (o.th || null) });
+    const ideas = st.ideas.slice().sort(newest);   // idées et notes rangées dans l'objectif (02/12) : jamais dans l'agenda, hors avancement
     const edit = h("button", { type: "button", class: "icon-btn small", "data-act": "obj-edit", "data-id": o.id, "aria-label": "Modifier l'objectif " + o.title }, icon("pencil"));
+    const addAttrs = { "data-obj": o.id, "data-d": o.d, "data-th": o.th || "" };
     return h("section", { class: "panel ocard" },
       h("div", { class: "ocard-h" }, h("span", { class: "odue", text: o.due ? "Avant le " + fDMY.format(fromIso(o.due)) + " · " + jLabel(o.due) : "Sans échéance" }), o.ex ? h("span", { class: "tag", text: "exemple" }) : null, edit),
       h("h3", { class: "otitle", text: o.title }),
-      h("div", { class: "oprog" }, progressBar(d.color, st.done, st.total, o.title, true), h("span", { class: "val", text: st.total ? st.done + " / " + plural(st.total, "tâche", "tâches") : "Aucune tâche" }), spentBadge(spentOf(st.tasks))),
+      st.total || !ideas.length ? h("div", { class: "oprog" }, progressBar(d.color, st.done, st.total, o.title, true),   // objectif qui ne regroupe que des idées : pas de ligne d'avancement
+        h("span", { class: "val", text: st.total ? st.done + " / " + plural(st.total, "tâche", "tâches") : "Aucune tâche" }), spentBadge(spentOf(st.tasks))) : null,
       open.length ? h("ul", { class: "tasks" }, open.map((x) => taskRow(x, rowOpts(x)))) : null,
       fin.length ? h("ul", { class: "tasks donelist" }, fin.map((x) => taskRow(x, rowOpts(x)))) : null,
-      h("button", { type: "button", class: "linkbtn", "data-add": "task", "data-obj": o.id, "data-d": o.d, "data-th": o.th || "" }, "+ Ajouter une tâche"));
+      ideas.length ? h("div", { class: "oideas" }, h("div", { class: "isub", text: plural(ideas.length, "idée", "idées") }), h("ul", { class: "ideas" }, ideas.map((i) => ideaRow(i, { inObj: o })))) : null,
+      h("div", { class: "oadd" },
+        h("button", Object.assign({ type: "button", class: "linkbtn", "data-add": "task" }, addAttrs), "+ Ajouter une tâche"),
+        h("button", Object.assign({ type: "button", class: "linkbtn", "data-add": "idea" }, addAttrs), "+ Ajouter une idée")));
   }
-  function ideaRow(i, showScope) {
-    const d = dom(i.d);
+  function ideaRow(i, opts) {   // opts.scope : montrer domaine et thème ; opts.inObj : ligne dans la carte de cet objectif
+    opts = opts || {};
+    const d = dom(i.d), io = opts.inObj;
+    const o = i.obj && !io ? S.objectives.find((x) => x.id === i.obj) : null;
+    const scope = opts.scope || (io && (i.d !== io.d || (i.th || null) !== (io.th || null)));
     return h("li", { class: "idea" },
-      h("button", { type: "button", class: "idea-text", "data-act": "idea-edit", "data-id": i.id }, h("span", { text: i.text }), showScope ? h("span", { class: "dchip k-" + d.color, text: scopeLabel(i) }) : null, i.ex ? h("span", { class: "tag", text: "exemple" }) : null),
+      h("button", { type: "button", class: "idea-text", "data-act": "idea-edit", "data-id": i.id },
+        h("span", { text: i.text }),
+        scope ? h("span", { class: "dchip k-" + d.color, text: scopeLabel(i) }) : null,
+        i.notes ? h("span", { class: "has-notes" }, icon("note"), "Notes") : null,
+        o ? h("span", { class: "t-obj", text: "↳ " + o.title }) : null,
+        i.ex ? h("span", { class: "tag", text: "exemple" }) : null),
       h("div", { class: "idea-actions" },
         h("button", { type: "button", class: "act small", "data-act": "idea-task", "data-id": i.id }, "→ Tâche"),
-        h("button", { type: "button", class: "act small", "data-act": "idea-obj", "data-id": i.id }, "→ Objectif")));
+        io ? null : h("button", { type: "button", class: "act small", "data-act": "idea-obj", "data-id": i.id }, "En faire un objectif")));
   }
   function renderThemeDash(box) {
     const t = themeSel.id ? theme(themeSel.id) : null;
@@ -2234,7 +2364,8 @@ textarea.in{resize:vertical;min-height:48px}
     const tasks = S.tasks.filter(m);
     const dated = tasks.filter((x) => x.due);
     const undated = tasks.filter((x) => !x.done && !x.due && !x.obj).sort(byKey);
-    const ideas = S.ideas.filter(m).sort(newest);
+    const shownObj = new Set(objs.map((o) => o.id));
+    const ideas = S.ideas.filter((i) => m(i) && !shownObj.has(i.obj)).sort(newest);   // celles d'un objectif sont dans sa carte
     const back = h("button", { type: "button", class: "icon-btn", "data-act": "theme-back", "aria-label": "Revenir aux thèmes" }, icon("back"));
     const crumb = h("div", { class: "crumb k-" + d.color }, h("span", { class: "dom", text: d.label }), h("span", { class: "sep", text: "›" }), h("span", { text: t ? t.label : "Sans thème" }));
     const edit = t ? h("button", { type: "button", class: "icon-btn small", "data-act": "theme-edit", "data-id": t.id, "aria-label": "Modifier le thème" }, icon("pencil")) : null;
@@ -2248,7 +2379,7 @@ textarea.in{resize:vertical;min-height:48px}
     const left = h("div", { class: "dash-col" });
     left.append(h("h2", { class: "vh-sm" }, h("span", { text: "Objectifs" }), h("small", { text: objs.length ? String(objs.length) : "" })));
     if (objs.length) objs.forEach((o) => left.append(objCard(o)));
-    else left.append(h("div", { class: "panel empty-state" }, h("strong", { text: "Pas encore d'objectif dans ce thème." }), " Un objectif regroupe les tâches qui le font avancer : crée-le avec « + Objectif »."));
+    else left.append(h("div", { class: "panel empty-state" }, h("strong", { text: "Pas encore d'objectif dans ce thème." }), " Un objectif regroupe les tâches qui le font avancer et les idées ou notes qui s'y rapportent : crée-le avec « + Objectif »."));
 
     const right = h("div", { class: "dash-col" });
     const up = h("section", { class: "panel" }, h("h2", null, h("span", { text: "À venir" }), h("small", { text: plural(dated.filter((x) => !x.done).length, "tâche datée", "tâches datées") })));
@@ -2260,7 +2391,7 @@ textarea.in{resize:vertical;min-height:48px}
     right.append(und);
     const idp = h("section", { class: "panel" }, h("h2", null, h("span", { text: "Idées" }), h("small", { text: ideas.length ? String(ideas.length) : "" })));
     if (ideas.length) idp.append(h("ul", { class: "ideas" }, ideas.map((i) => ideaRow(i, false))));
-    else idp.append(h("p", { class: "empty", text: "Pas encore d'idée ici." }));
+    else idp.append(h("p", { class: "empty", text: S.ideas.some((i) => m(i) && shownObj.has(i.obj)) ? "Les idées de ce thème sont rangées dans ses objectifs." : "Pas encore d'idée ici." }));
     right.append(idp);
     box.append(h("div", { class: "dash-grid" }, left, right));
   }
@@ -2739,7 +2870,7 @@ textarea.in{resize:vertical;min-height:48px}
       save(); renderAll(); toast("Note découpée en " + parts.length);
     }
     else if (act === "idea-edit") { const i = idea(); if (i) openIdeaDialog(i); }
-    else if (act === "idea-task") { const i = idea(); if (i) openTaskDialog(null, { title: i.text, d: i.d, th: i.th, fromIdea: i.id }); }
+    else if (act === "idea-task") { const i = idea(); if (i) openTaskDialog(null, { title: i.text, d: i.d, th: i.th, obj: i.obj || null, notes: i.notes || "", fromIdea: i.id }); }
     else if (act === "idea-obj") { const i = idea(); if (i) openObjectiveDialog(null, { title: i.text, d: i.d, th: i.th, fromIdea: i.id }); }
     else if (act === "obj-edit") { const o = S.objectives.find((x) => x.id === id); if (o) openObjectiveDialog(o); }
     else if (act === "theme-open") { themeSel = id ? { id: id, d: el.dataset.d } : { id: null, d: el.dataset.d }; setView("themes"); renderAll(); window.scrollTo(0, 0); }
@@ -2759,7 +2890,7 @@ textarea.in{resize:vertical;min-height:48px}
       const kind = add.dataset.add, d = add.dataset.d || (filter !== "tout" ? filter : null), th = add.dataset.th || null;
       if (kind === "task") openTaskDialog(null, { obj: add.dataset.obj || null, d: d, th: th });
       else if (kind === "objective") openObjectiveDialog(null, { d: d, th: th });
-      else if (kind === "idea") openIdeaDialog(null, { d: d, th: th });
+      else if (kind === "idea") openIdeaDialog(null, { obj: add.dataset.obj || null, d: d, th: th });
       return;
     }
     const go = t.closest("[data-goto]");
