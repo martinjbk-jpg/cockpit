@@ -275,6 +275,8 @@ body.focus-open{overflow:hidden}
 .ag-col.today{background-color:var(--accent-soft);background-color:color-mix(in srgb,var(--accent-soft) 45%,transparent)}
 .ag-b{position:absolute;left:calc(var(--l) * 100% / var(--n) + 2px);width:calc(100% / var(--n) - 4px);display:flex;align-items:flex-start;gap:2px;background:var(--panel);border:1px solid var(--line);border-left:3px solid var(--k);border-radius:7px;box-shadow:var(--shadow);overflow:hidden;font-size:12px;line-height:1.2;z-index:1}
 .ag-b.done{opacity:.62}
+.ag-b.evt{background:var(--k-soft);border-color:transparent;box-shadow:none}
+.ag-b.evt .ag-open .tt{font-weight:600}
 .ag-ev{position:absolute;left:calc(var(--l) * 100% / var(--n) + 2px);width:calc(100% / var(--n) - 4px);display:flex;flex-direction:column;align-items:stretch;gap:1px;text-align:left;background:var(--k-soft);color:var(--ink);border:0;border-left:3px solid var(--k);border-radius:7px;padding:3px 5px;overflow:hidden;font-size:12px;line-height:1.2;font-family:inherit}
 .ag-ev .hm{font-family:var(--f-mono);font-size:10.5px;color:var(--muted);white-space:nowrap}
 .ag-ev .tt{font-weight:600;overflow:hidden;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow-wrap:anywhere}
@@ -688,6 +690,12 @@ textarea.in{resize:vertical;min-height:48px}
     if (p.notes) x.notes = p.notes;
     return x;
   }
+  function mkEvent(p) {   // 07/12 : événement posé à la main (soirée, RDV…) : occupe l'agenda, pas de case, ne compte pas dans les heures
+    const e = { id: uid(), title: p.title, d: p.d, slot: p.slot, created: nowIso(), upd: nowIso() };
+    if (p.lieu) e.lieu = p.lieu;
+    if (p.notes) e.notes = p.notes;
+    return e;
+  }
   function mkObj(p) { return { id: uid(), title: p.title, d: p.d, th: p.th || null, due: p.due || null, ex: !!p.ex, created: nowIso(), upd: nowIso() }; }
   function mkTheme(d, label) { return { id: uid(), d: d, label: label, created: nowIso(), upd: nowIso() }; }
   function defaultThemesFor(domains) {
@@ -697,7 +705,7 @@ textarea.in{resize:vertical;min-height:48px}
   }
   function defaults() {
     const doms = DEFAULT_DOMAINS.map((d) => Object.assign({}, d));
-    return { v: 3, domains: doms, themes: defaultThemesFor(doms), notes: [], ideas: [], objectives: [], tasks: [], settings: { theme: "light" } };
+    return { v: 3, domains: doms, themes: defaultThemesFor(doms), notes: [], ideas: [], objectives: [], tasks: [], events: [], settings: { theme: "light" } };
   }
 
   function seedExamples(s) {
@@ -849,6 +857,10 @@ textarea.in{resize:vertical;min-height:48px}
         setPieces(t, sl.length ? sl : [slotOf(x.slot)]);   // créneaux d'agenda : "slot" seul, ou "slots" s'il y en a plusieurs
         return t;
       });
+    s.events = (Array.isArray(d.events) ? d.events : []).filter((x) => x && str(x.title, 300).trim() && slotOf(x.slot))
+      .map((x) => Object.assign(base(x), { title: str(x.title, 300), d: fixD(x.d), slot: slotOf(x.slot),
+        lieu: str(x.lieu, 200) || undefined, notes: str(x.notes, 20000) || undefined }));   // lieu et notes : absents si vides
+    s.events.forEach((x) => { delete x.ex; });
     const thm = d.settings && d.settings.theme;
     s.settings.theme = ["light", "dark", "auto"].includes(thm) ? thm : "light";
     return s;
@@ -891,7 +903,7 @@ textarea.in{resize:vertical;min-height:48px}
   const SB_URL = "https://rwjcrwwabvfpdoajusoc.supabase.co";
   const SB_KEY = "sb_publishable_IS-r0jwhsL5GaE0keWWzfQ_QL4-4eXl";
   const AUTH_KEY = "cockpit.auth", SYNC_KEY = "cockpit.sync";
-  const KINDS = { domain: "domains", theme: "themes", objective: "objectives", task: "tasks", idea: "ideas", note: "notes" };
+  const KINDS = { domain: "domains", theme: "themes", objective: "objectives", task: "tasks", idea: "ideas", note: "notes", event: "events" };   // event : 07/12 (une version plus ancienne l'ignore)
   const ORDERED = ["domains", "themes"];
   const PAGE = 500;
   class AuthError extends Error {}
@@ -1008,6 +1020,7 @@ textarea.in{resize:vertical;min-height:48px}
     if (kind === "task" || kind === "objective") return typeof d.title === "string" && typeof d.d === "string";
     if (kind === "idea") return typeof d.text === "string" && typeof d.d === "string";
     if (kind === "note") return typeof d.text === "string";
+    if (kind === "event") return typeof d.title === "string" && typeof d.d === "string" && !!slotOf(d.slot);
     if (kind === "theme") return typeof d.label === "string" && typeof d.d === "string";
     if (kind === "domain") return typeof d.label === "string" && COLORS.includes(d.color);
     return false;
@@ -1046,7 +1059,7 @@ textarea.in{resize:vertical;min-height:48px}
     });
     const fresh = { user: auth.user.id, email: auth.user.email || "", cursor: maxCursor(rows, null), snap: {}, outbox: {}, last: null };
     if (!live.size) { sync = fresh; save(); return "first"; }   // compte vide : tout ce qui est ici part sur le serveur
-    const N = { v: 3, domains: [], themes: [], notes: [], ideas: [], objectives: [], tasks: [], settings: S.settings };
+    const N = { v: 3, domains: [], themes: [], notes: [], ideas: [], objectives: [], tasks: [], events: [], settings: S.settings };
     live.forEach((r, k) => { N[KINDS[r.kind]].push(Object.assign({}, r.data)); fresh.snap[k] = canon(r.data); });
     sortOrdered(N);
     const keep = (kind, x) => { const k = kind + ":" + x.id; return !live.has(k) && !dead.has(k); };
@@ -1060,11 +1073,11 @@ textarea.in{resize:vertical;min-height:48px}
       const same = N.themes.find((x) => x.d === t.d && norm(x.label) === norm(t.label));
       if (same) thMap.set(t.id, same.id); else N.themes.push(copy(t));
     });
-    [["objective", "objectives"], ["task", "tasks"], ["idea", "ideas"], ["note", "notes"]].forEach(([kind, arr]) => {
+    [["objective", "objectives"], ["task", "tasks"], ["idea", "ideas"], ["note", "notes"], ["event", "events"]].forEach(([kind, arr]) => {
       S[arr].forEach((x) => {
         if (x.ex || !keep(kind, x)) return;   // les exemples de cet appareil sont laissés de côté
         const c = Object.assign({}, x);
-        if (kind !== "note" && c.th && thMap.has(c.th)) c.th = thMap.get(c.th);
+        if (kind !== "note" && kind !== "event" && c.th && thMap.has(c.th)) c.th = thMap.get(c.th);
         N[arr].push(c);
       });
     });
@@ -1318,6 +1331,7 @@ textarea.in{resize:vertical;min-height:48px}
     const key = iso(d);
     const out = eventsFor(d);
     S.tasks.forEach((t) => pieces(t).forEach((p) => { if (p.d === key) out.push({ s: hm(p.s), e: hm(p.s + p.m), sm: p.s, em: p.s + p.m, title: t.title, d: t.d, allDay: false, task: t.id, done: t.done }); }));
+    S.events.forEach((x) => { const p = x.slot; if (p && p.d === key) out.push({ s: hm(p.s), e: hm(p.s + p.m), sm: p.s, em: p.s + p.m, title: x.title, d: x.d, allDay: false, evt: x.id, lieu: x.lieu }); });
     return out;
   };
   const nowMins = () => { const n = new Date(); return n.getHours() * 60 + n.getMinutes(); };
@@ -1540,6 +1554,78 @@ textarea.in{resize:vertical;min-height:48px}
     let wk = addDays(monday, 4);
     if (wk <= today) wk = addDays(monday, 6);
     return { today: iso(today), tomorrow: iso(addDays(today, 1)), week: iso(wk), next: iso(addDays(monday, 7)) };
+  }
+
+  /* Agenda (07/12) : une case vide touchée propose une tâche ou un événement */
+  function openAddChoice(slot) {
+    const day = fromIso(slot.s >= 1440 ? iso(addDays(fromIso(slot.d), 1)) : slot.d);
+    const d = filter !== "tout" ? filter : null;
+    const bt = h("button", { type: "button", class: "primary", id: "addChoiceTask" }, "Une tâche");
+    const be = h("button", { type: "button", class: "primary", id: "addChoiceEvt" }, "Un événement");
+    bt.addEventListener("click", () => openTaskDialog(null, { d: d, slot: slot }));
+    be.addEventListener("click", () => openEventDialog(null, { d: d, slot: slot }));
+    openSheet("Ajouter " + fLong.format(day) + " à " + hm(slot.s), [
+      h("p", { class: "hint", text: "Une tâche se coche quand elle est faite. Un événement (soirée, RDV, sport…) occupe juste la place dans ton agenda : pas de case, il ne compte pas dans tes heures." })
+    ], [bt, be, cancelBtn()]);
+  }
+
+  /* Événement posé à la main : ajouter, modifier, supprimer */
+  function openEventDialog(evt, preset) {
+    preset = preset || {};
+    const st = { d: evt ? evt.d : domainOrDefault(preset.d) };
+    const titleIn = h("input", { type: "text", id: "f-ev-title", class: "in", maxlength: "300", placeholder: "Ex. Soirée du BDE" });
+    titleIn.value = evt ? evt.title : "";
+    const err = h("p", { class: "err", hidden: true }, "Donne un nom à l'événement.");
+    const p0 = evt ? evt.slot : preset.slot ? { d: preset.slot.d, s: preset.slot.s, m: 60 }
+      : { d: iso(view === "semaine" ? agDate : today), s: Math.min(23 * 60, Math.max(8 * 60, Math.ceil((nowMins() + 1) / 60) * 60)), m: 60 };
+    const dIn = h("input", { type: "date", id: "f-ev-d", class: "in", "aria-label": "Jour" });
+    const sIn = h("input", { type: "time", id: "f-ev-s", class: "in", step: "900", "aria-label": "Début" });
+    const eIn = h("input", { type: "time", id: "f-ev-e", class: "in", step: "900", "aria-label": "Fin" });
+    dIn.value = p0.s >= 1440 ? iso(addDays(fromIso(p0.d), 1)) : p0.d;   // après minuit : le lendemain, à sa vraie heure
+    sIn.value = hm(p0.s); eIn.value = hm(Math.min(DAY_END, p0.s + p0.m));
+    const whenErr = h("p", { class: "err", hidden: true }, "Indique le jour, l'heure de début et l'heure de fin.");
+    const domRow = choiceRow(domainChoices(), st.d, (v) => { st.d = v; });
+    const lieuIn = h("input", { type: "text", id: "f-ev-lieu", class: "in", maxlength: "200", placeholder: "Facultatif" });
+    lieuIn.value = evt && evt.lieu ? evt.lieu : "";
+    const notesIn = h("textarea", { id: "f-ev-notes", class: "in notes-in", rows: "3", placeholder: "Facultatif" });
+    notesIn.value = evt && evt.notes ? evt.notes : "";
+    const saveBtn = h("button", { type: "button", class: "primary" }, evt ? "Enregistrer" : "Ajouter l'événement");
+    saveBtn.addEventListener("click", () => {
+      const title = titleIn.value.trim();
+      if (!title) { err.hidden = false; titleIn.focus(); return; }
+      const day = validIso(dIn.value), okT = (v) => /^\d{2}:\d{2}/.test(v);
+      if (!day || !okT(sIn.value) || !okT(eIn.value)) { whenErr.hidden = false; return; }
+      let s = mins(sIn.value.slice(0, 5)), e = mins(eIn.value.slice(0, 5)), d = day, cut = false;
+      if (e <= s) e += 1440;   // fin avant le début : elle tombe après minuit
+      if (s < NIGHT && e <= NIGHT) { d = iso(addDays(fromIso(day), -1)); s += 1440; e += 1440; }   // entre minuit et 2 h : la nuit de la veille
+      if (e > DAY_END) { e = DAY_END; cut = true; }   // l'agenda s'arrête à 2 h du matin
+      const slot = slotOf({ d: d, s: s, m: Math.max(5, e - s) });
+      if (!slot) { whenErr.hidden = false; return; }
+      const vals = { title: title.slice(0, 300), d: st.d, slot: slot, lieu: lieuIn.value.trim().slice(0, 200), notes: notesIn.value.slice(0, 20000) };
+      if (evt) {
+        evt.title = vals.title; evt.d = vals.d; evt.slot = slot;
+        if (vals.lieu) evt.lieu = vals.lieu; else delete evt.lieu;
+        if (vals.notes) evt.notes = vals.notes; else delete evt.notes;
+        evt.upd = nowIso();
+      }
+      else { const n = mkEvent(vals); S.events.push(n); markFresh(n.id); }
+      save(); closeSheet(); renderAll();
+      toast((evt ? "Événement modifié" : "Événement ajouté") + (cut ? " (coupé à 2 h, fin de l'agenda)" : ""));
+    });
+    const actions = [saveBtn, cancelBtn()];
+    if (evt) actions.push(h("span", { class: "spacer" }), dangerButton("Supprimer", "Confirmer la suppression", () => {
+      S.events = S.events.filter((x) => x.id !== evt.id); save(); closeSheet(); renderAll(); toast("Événement supprimé");
+    }));
+    openSheet(evt ? "Modifier l'événement" : "Nouvel événement", [
+      field("Nom", [titleIn, err], "f-ev-title"),
+      field("Quand", [h("div", { class: "slot-row" }, dIn, sIn, h("span", { class: "hint", text: "à" }), eIn), whenErr,
+        h("p", { class: "hint", text: "Une fin avant le début tombe après minuit. L'agenda s'arrête à 2 h du matin." })]),
+      field("Domaine", [domRow]),
+      field("Lieu (facultatif)", [lieuIn], "f-ev-lieu"),
+      field("Notes (facultatif)", [notesIn], "f-ev-notes"),
+      h("p", { class: "hint", text: "Un événement occupe ton agenda sans être une tâche : pas de case à cocher, il ne compte pas dans tes heures." })
+    ], actions);
+    if (!evt) setTimeout(() => titleIn.focus(), 60);
   }
 
   /* Tâche : ajouter, modifier, supprimer */
@@ -1969,6 +2055,7 @@ textarea.in{resize:vertical;min-height:48px}
     const target = rest.find((d) => d.id === "perso") || rest[0];
     const mv = (x) => { if (x.d === id) { x.d = target.id; x.th = null; x.upd = nowIso(); } };
     S.tasks.forEach(mv); S.ideas.forEach(mv); S.objectives.forEach(mv);
+    S.events.forEach((x) => { if (x.d === id) { x.d = target.id; x.upd = nowIso(); } });
     S.themes = S.themes.filter((t) => t.d !== id);
     S.domains = rest;
     if (filter === id) filter = "tout";
@@ -2262,8 +2349,9 @@ textarea.in{resize:vertical;min-height:48px}
     if (!timed.length) { ol.append(h("li", null, h("span", { class: "empty", text: "Rien de placé aujourd'hui. Glisse des tâches dans l'onglet Agenda." }))); return; }
     timed.forEach((e) => {
       const st = eOf(e) <= now ? "past" : (sOf(e) <= now ? "current" : "");
-      ol.append(h("li", { class: st + (e.ext ? " ext" : "") }, h("span", { class: "time", text: e.s + "-" + e.e }), h("span", { class: "ev" }, h("span", { class: "dot k-" + dom(e.d).color }),
+      ol.append(h("li", { class: st + (e.ext || e.evt ? " ext" : "") }, h("span", { class: "time", text: e.s + "-" + e.e }), h("span", { class: "ev" }, h("span", { class: "dot k-" + dom(e.d).color }),
         e.ext ? h("button", { type: "button", class: "evlink", "data-ag-ev": e.id, "data-day": e.day }, e.title, e.lieu ? h("small", { text: " · " + e.lieu }) : null)
+          : e.evt ? h("button", { type: "button", class: "evlink", "data-open-evt": e.evt }, e.title, e.lieu ? h("small", { text: " · " + e.lieu }) : null)
           : h("span", { text: (e.done ? "✓ " : "") + e.title }))));
     });
   }
@@ -2499,7 +2587,10 @@ textarea.in{resize:vertical;min-height:48px}
     return out;
   };
   const toPlace = (t) => !t.done && passD(t) && (!t.slot || restToPlace(t) >= 15);   // pas posée, ou durée prévue pas toute posée
-  const pieceOf = (el) => { const b = el.closest(".ag-b"), t = b && S.tasks.find((x) => x.id === b.dataset.agB); const p = t && pieces(t)[Number(b.dataset.k)]; return p ? { t: t, p: p, k: Number(b.dataset.k) } : null; };
+  const agItem = (id) => S.tasks.find((x) => x.id === id) || S.events.find((x) => x.id === id);   // bloc de l'agenda : tâche ou événement
+  const isEvt = (x) => S.events.includes(x);
+  const evtsOn = (key) => S.events.filter((x) => passD(x) && x.slot && x.slot.d === key);
+  const pieceOf = (el) => { const b = el.closest(".ag-b"), t = b && agItem(b.dataset.agB); const p = t && pieces(t)[Number(b.dataset.k)]; return p ? { t: t, p: p, k: Number(b.dataset.k) } : null; };
   function agTitle() {
     if (agMode === "jour") return cap(fLong.format(agDate));
     const mo = mondayOf(agDate), su = addDays(mo, 6);
@@ -2535,7 +2626,7 @@ textarea.in{resize:vertical;min-height:48px}
       ? h("button", { type: "button", class: "ag-cut", "data-ag-cut": "1", title: "Couper en deux tâches", "aria-label": "Couper « " + t.title + " » en deux tâches" }, "✂") : null;
     b.append(g, checkBtn(t),
       h("button", { type: "button", class: "ag-open", "data-open-task": t.id, "aria-label": t.title + ", " + hm(p.s) + "-" + hm(p.s + m) + (nth ? ", créneau " + (x.k + 1) + " sur " + x.n : "") },
-        h("span", { class: "hm", text: (agMode === "jour" ? hm(p.s) + "-" + hm(p.s + m) : hm(p.s)) + nth }), h("span", { class: "tt", text: t.title })),
+        h("span", { class: "hm", text: hm(p.s) + "-" + hm(p.s + m) + nth }), h("span", { class: "tt", text: t.title })),   // 07/12 : début et fin, dans les deux vues
       cut || "", h("div", { class: "ag-resize", title: "Glisser pour changer la durée" }));   // sans ✂ : rien (append écrivait « null »)
     return b;
   }
@@ -2555,6 +2646,7 @@ textarea.in{resize:vertical;min-height:48px}
     const inNight = (e) => !e.allDay && e.sm < NIGHT && e.em <= NIGHT;   // cours entre minuit et 2 h : en bas de la colonne de la veille
     const evDay = new Map(days.map((d) => [iso(d), eventsFor(d).filter((e) => passD(e) && !inNight(e))
       .concat(eventsFor(addDays(d, 1)).filter((e) => passD(e) && inNight(e)).map((e) => Object.assign({}, e, { sm: e.sm + 1440, em: e.em + 1440 })))]));
+    days.forEach((d) => evtsOn(iso(d)).forEach(({ slot: p }) => { agStart = Math.min(agStart, Math.floor(p.s / 60) * 60); }));
     days.forEach((d) => slotPieces(iso(d)).forEach(({ p }) => { agStart = Math.min(agStart, Math.floor(p.s / 60) * 60); agEnd = Math.max(agEnd, Math.ceil((p.s + p.m) / 60) * 60); }));
     evDay.forEach((list) => list.forEach((e) => { if (!e.allDay) { agStart = Math.min(agStart, Math.floor(e.sm / 60) * 60); agEnd = Math.max(agEnd, Math.min(DAY_END, Math.ceil(e.em / 60) * 60)); } }));
     const prev = h("button", { type: "button", class: "icon-btn", "data-ag": "prev", "aria-label": agMode === "jour" ? "Jour précédent" : "Semaine précédente" }, icon("back"));
@@ -2564,13 +2656,14 @@ textarea.in{resize:vertical;min-height:48px}
     const bar = h("div", { class: "ag-bar" }, h("h2", { id: "agTitle", text: agTitle() }),
       h("div", { class: "ag-nav" }, prev, h("button", { type: "button", class: "ghost", "data-ag": "today" }, "Aujourd'hui"), next), seg);
     const place = h("div", { class: "ag-place", id: "agPlace" }, h("span", { class: "lbl", text: "À placer" }),
-      h("button", { type: "button", class: "add", "data-add": "task", id: "agAdd" }, "+ Tâche"));   // 07/12 : ajouter sans quitter l'agenda
+      h("button", { type: "button", class: "add", "data-add": "task", id: "agAdd" }, "+ Tâche"),   // 07/12 : ajouter sans quitter l'agenda
+      h("button", { type: "button", class: "add", "data-add": "event", id: "agAddEv" }, "+ Événement"));
     const rank = (t) => { const i = agRecent.indexOf(t.id); return i < 0 ? Infinity : i; };
     const todo = S.tasks.filter(toPlace).sort((a, b) => (rank(a) - rank(b)) || byKey(a, b)), LIM = 12;
     todo.slice(0, agShowAll ? todo.length : LIM).forEach((t) => place.append(agChip(t)));
     if (todo.length > LIM) place.append(h("button", { type: "button", class: "ag-more", "data-ag": "more" }, agShowAll ? "Moins" : "+ " + (todo.length - LIM) + " autres"));
     if (!todo.length) place.append(h("span", { class: "ag-empty", text: "Toutes tes tâches à faire sont placées." }));
-    place.append(h("p", { class: "hint", text: "Glisse une tâche sur la grille, à l'heure où tu comptes la faire : son échéance ne change pas. Pour la retirer de l'agenda, ramène-la ici. Pour découper ton travail, coupe un bloc avec ✂ : il devient deux tâches, chacune sa case et ses notes, à renommer si tu veux. Si tu raccourcis un bloc, ce qui reste de sa durée prévue revient ici. Touche une case vide de la grille pour créer une tâche déjà posée à cette heure." }));
+    place.append(h("p", { class: "hint", text: "Glisse une tâche sur la grille, à l'heure où tu comptes la faire : son échéance ne change pas. Pour la retirer de l'agenda, ramène-la ici. Pour découper ton travail, coupe un bloc avec ✂ : il devient deux tâches, chacune sa case et ses notes, à renommer si tu veux. Si tu raccourcis un bloc, ce qui reste de sa durée prévue revient ici. Touche une case vide de la grille pour y ajouter une tâche ou un événement (une soirée, un RDV : il occupe la place, sans case à cocher)." }));
     const grid = h("div", { class: "ag-grid" + (agMode === "semaine" ? " week" : ""), style: "--cols:" + days.length + ";--agh:" + AG_H + "px" });
     grid.append(h("div"));
     days.forEach((d) => {
@@ -2591,9 +2684,10 @@ textarea.in{resize:vertical;min-height:48px}
       const key = iso(d);
       const col = h("div", { class: "ag-col" + (key === tk ? " today" : "") + (d.getDay() % 6 === 0 ? " we" : ""), "data-d": key, style: "height:" + H });
       const items = slotPieces(key).map((x) => Object.assign(x, { s: x.p.s, e: x.p.s + x.p.m }))
-        .concat(evDay.get(key).filter((e) => !e.allDay).map((e) => ({ ev: e, s: e.sm, e: Math.max(e.em, e.sm + 15) })));
+        .concat(evDay.get(key).filter((e) => !e.allDay).map((e) => ({ ev: e, s: e.sm, e: Math.max(e.em, e.sm + 15) })))
+        .concat(evtsOn(key).map((e) => ({ evt: e, s: e.slot.s, e: e.slot.s + e.slot.m })));
       layoutLanes(items);
-      items.forEach((x) => col.append(x.ev ? agEvBlock(x) : agBlock(x)));
+      items.forEach((x) => col.append(x.ev ? agEvBlock(x) : x.evt ? agEvtBlock(x) : agBlock(x)));
       if (key === nowCol()) col.append(h("div", { class: "ag-now", "aria-hidden": "true" }));
       grid.append(col);
     });
@@ -2601,12 +2695,26 @@ textarea.in{resize:vertical;min-height:48px}
     box.append(h("section", { class: "panel ag" }, bar, stale, place, h("div", { class: "ag-wrap" }, grid)), renderRepartition());
     paintAgNow();
   }
+  function agEvtBlock(x) {   // événement posé à la main : se glisse et s'étire comme une tâche, sans case ni ✂
+    const e = x.evt, p = e.slot, m = p.m;
+    const size = m <= 30 ? " short" : m < 75 ? " mid" : "";
+    const b = h("div", { class: "ag-b evt k-" + dom(e.d).color + size, "data-ag-b": e.id, "data-k": 0 });
+    b.style.top = (agY(p.s) + 1) + "px";
+    b.style.height = Math.max(18, m / 60 * AG_H - 2) + "px";
+    b.style.setProperty("--l", x.lane); b.style.setProperty("--n", x.lanes);
+    const g = h("button", { type: "button", class: "ag-grip", "aria-label": "Déplacer l'événement « " + e.title + " » (flèches : 15 min, ou un jour)" });
+    g.innerHTML = ICONS.grip;
+    b.append(g, h("button", { type: "button", class: "ag-open", "data-open-evt": e.id, "aria-label": "Événement : " + e.title + ", " + hm(p.s) + "-" + hm(p.s + m) + (e.lieu ? ", " + e.lieu : "") },
+      h("span", { class: "hm", text: hm(p.s) + "-" + hm(p.s + m) }), h("span", { class: "tt", text: e.title })),
+      h("div", { class: "ag-resize", title: "Glisser pour changer la durée" }));
+    return b;
+  }
   function agEvBlock(x) {   // cours ou réunion venu de l'iPhone : lecture seule, toucher pour le détail
     const e = x.ev, m = x.e - x.s;
     const size = m <= 30 ? " short" : m < 75 ? " mid" : "";
     const b = h("button", { type: "button", class: "ag-ev k-" + dom(e.d).color + size, "data-ag-ev": e.id, "data-day": e.day,
       "aria-label": e.title + ", " + e.s + "-" + e.e + (e.lieu ? ", " + e.lieu : "") + " (calendrier " + (e.cal || "sans nom") + ")" },
-      h("span", { class: "hm", text: agMode === "jour" ? e.s + "-" + e.e : e.s }), h("span", { class: "tt", text: e.title }),
+      h("span", { class: "hm", text: e.s + "-" + e.e }), h("span", { class: "tt", text: e.title }),
       e.lieu && agMode === "jour" ? h("span", { class: "lieu", text: e.lieu }) : null);
     b.style.top = (agY(x.s) + 1) + "px";
     b.style.height = Math.max(18, m / 60 * AG_H - 2) + "px";
@@ -2670,7 +2778,7 @@ textarea.in{resize:vertical;min-height:48px}
     if (col && !agDrag) {   // 07/12 : nouvelle tâche déjà posée à ce jour et à ce quart d'heure
       const r = col.getBoundingClientRect();
       const s = Math.max(0, Math.min(DAY_END - AG_SNAP, Math.floor((agStart + (ev.clientY - r.top) / AG_H * 60) / AG_SNAP) * AG_SNAP));
-      openTaskDialog(null, { d: filter !== "tout" ? filter : null, slot: { d: col.dataset.d, s: s } });
+      openAddChoice({ d: col.dataset.d, s: s });
       return;
     }
     if (cut) {   /* ✂ (07/12, revu le soir) : le bloc devient deux vraies tâches, même nom, chacune sa case, ses notes et son temps passé.
@@ -2714,7 +2822,7 @@ textarea.in{resize:vertical;min-height:48px}
     if (!g || !g.moved) return;
     if (g.float) g.float.style.transform = "translate(" + (g.cx + 12) + "px," + (g.cy - 18) + "px)";
     const p = agPoint(g.cx, g.cy), place = $("#agPlace");
-    if (place) place.classList.toggle("drop", !!(p && p.strip && g.kind === "move"));
+    if (place) place.classList.toggle("drop", !!(p && p.strip && g.kind === "move" && !isEvt(agItem(g.id))));
     if (g.kind === "resize") {
       if (p && p.col && p.d === g.d) g.m = Math.min(agEnd, Math.max(g.s + AG_SNAP, agSnap(p.min))) - g.s;
       g.el.style.height = Math.max(18, g.m / 60 * AG_H - 2) + "px";
@@ -2749,12 +2857,12 @@ textarea.in{resize:vertical;min-height:48px}
     if (g.ghost) g.ghost.remove();
     const place = $("#agPlace");
     if (place) place.classList.remove("drop");
-    const t = S.tasks.find((x) => x.id === g.id);
+    const t = agItem(g.id);
     if (commit && g.moved && t) {
       let changed = false;
       const ps = pieces(t).slice(), p = g.kind === "chip" ? null : ps[g.k];
       if (g.kind === "resize") { if (p && p.m !== g.m) { ps[g.k] = { d: p.d, s: p.s, m: g.m }; changed = true; } }
-      else if (g.target === "strip") { if (p) { ps.splice(g.k, 1); changed = true; toast(ps.length ? "Créneau retiré de l'agenda" : "Retirée de l'agenda"); } }
+      else if (g.target === "strip") { if (p && !isEvt(t)) { /* un événement ne va pas dans « À placer » */ ps.splice(g.k, 1); changed = true; toast(ps.length ? "Créneau retiré de l'agenda" : "Retirée de l'agenda"); } }
       else if (g.target && g.target.d) {
         const ns = { d: g.target.d, s: g.target.s, m: g.m };
         if (g.kind === "chip") { ps.push(ns); changed = true; }   // depuis À placer : un créneau de plus (le premier, ou ce qui reste à placer)
@@ -2773,7 +2881,7 @@ textarea.in{resize:vertical;min-height:48px}
     if (!el || drag || agDrag || ev.isPrimary === false || (ev.pointerType === "mouse" && ev.button !== 0)) return;
     const kind = el.classList.contains("ag-chip") ? "chip" : el.classList.contains("ag-grip") ? "move" : "resize";
     const id = kind === "chip" ? el.dataset.agChip : el.closest(".ag-b").dataset.agB;
-    const t = S.tasks.find((x) => x.id === id), pc = kind === "chip" ? null : pieceOf(el);
+    const t = agItem(id), pc = kind === "chip" ? null : pieceOf(el);
     if (!t || (kind !== "chip" && !pc)) return;
     ev.preventDefault();
     const g = { kind: kind, id: id, pid: ev.pointerId, sx: ev.clientX, sy: ev.clientY, cx: ev.clientX, cy: ev.clientY, moved: false, src: el, raf: 0, ghost: null, float: null, target: null, touch: ev.pointerType !== "mouse", off: 0 };
@@ -2989,6 +3097,8 @@ textarea.in{resize:vertical;min-height:48px}
     if (!(t instanceof Element)) return;
     const chk = t.closest(".check[data-id]");
     if (chk) { toggleTask(chk.dataset.id, chk); return; }
+    const oe = t.closest("[data-open-evt]");
+    if (oe) { const e = S.events.find((x) => x.id === oe.dataset.openEvt); if (e) openEventDialog(e); return; }
     const op = t.closest("[data-open-task]");
     if (op) { const task = S.tasks.find((x) => x.id === op.dataset.openTask); if (task) openTaskDialog(task); return; }
     const add = t.closest("[data-add]");
@@ -2997,6 +3107,7 @@ textarea.in{resize:vertical;min-height:48px}
       if (kind === "task") openTaskDialog(null, { obj: add.dataset.obj || null, d: d, th: th });
       else if (kind === "objective") openObjectiveDialog(null, { d: d, th: th });
       else if (kind === "idea") openIdeaDialog(null, { obj: add.dataset.obj || null, d: d, th: th });
+      else if (kind === "event") openEventDialog(null, { d: d });
       return;
     }
     const go = t.closest("[data-goto]");
