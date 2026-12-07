@@ -251,6 +251,7 @@ body.focus-open{overflow:hidden}
 .ag-place{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:9px 10px;border:1px dashed var(--line);border-radius:12px;background:var(--sunk);transition:background .15s,border-color .15s}
 .ag-place.drop{border-color:var(--late);background:var(--late-soft)}
 .ag-place .lbl{font-family:var(--f-display);font-weight:700;font-size:15px;margin-right:2px}
+.ag-col{cursor:cell}
 .ag-place .hint{flex-basis:100%}
 .ag-chip{display:inline-flex;align-items:center;gap:7px;max-width:100%;background:var(--panel);color:var(--ink);border:1px solid var(--line);border-left:3px solid var(--k);border-radius:8px;padding:6px 10px 6px 6px;font-size:13.5px;font-weight:600;box-shadow:var(--shadow);touch-action:none;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none;cursor:grab;text-align:left;min-height:36px}
 .ag-chip .ico{width:14px;height:14px;color:var(--muted);flex:none}
@@ -337,7 +338,7 @@ body.focus-open{overflow:hidden}
 .due,.dur{color:var(--muted);font-family:var(--f-mono);font-size:12px}
 .due.late{color:var(--late);font-weight:600}
 .due.today{color:var(--accent);font-weight:600}
-.task.fresh{animation:flash 2s ease-out}
+.task.fresh,.ag-chip.fresh{animation:flash 2s ease-out}
 @keyframes flash{from{background:var(--accent-soft)}to{background:transparent}}
 .linkbtn{border:0;background:transparent;color:var(--accent);font-weight:600;font-size:13.5px;padding:8px 0 0;text-align:left}
 .tk{display:flex;gap:7px;align-items:flex-start;font-size:12.5px;line-height:1.3}
@@ -1603,8 +1604,8 @@ textarea.in{resize:vertical;min-height:48px}
       const tIn = h("input", { type: "time", id: first ? "f-slot-t" : null, class: "in", step: "900", "aria-label": "Heure de début dans l'agenda" });
       dIn.value = p ? p.d : ""; tIn.value = p ? hm(p.s) : "";
       const x = h("button", { type: "button", class: "act small" }, "Retirer de l'agenda");
-      const r = { d: dIn, t: tIn, m: p ? p.m : null, x: x };
-      r.el = h("div", { class: "slot-row" }, dIn, tIn, p ? h("small", { class: "slot-m", text: durLabel(p.m) }) : null, x);
+      const r = { d: dIn, t: tIn, m: p && p.m ? p.m : null, x: x };
+      r.el = h("div", { class: "slot-row" }, dIn, tIn, r.m ? h("small", { class: "slot-m", text: durLabel(r.m) }) : null, x);
       x.addEventListener("click", () => {
         slotErr.hidden = true;
         if (slotRows.length === 1) { dIn.value = ""; tIn.value = ""; r.m = null; const m = r.el.querySelector(".slot-m"); if (m) m.remove(); return; }
@@ -1616,7 +1617,7 @@ textarea.in{resize:vertical;min-height:48px}
       return r;
     }
     const oldPieces = task ? pieces(task) : [];
-    (oldPieces.length ? oldPieces : [null]).forEach(addSlotRow);
+    (oldPieces.length ? oldPieces : [!task && preset.slot ? preset.slot : null]).forEach(addSlotRow);   // preset.slot : case touchée dans l'agenda (jour, début ; durée à l'enregistrement)
     const moreSlot = h("button", { type: "button", class: "act small", id: "f-slot-more" }, "+ Un autre créneau");
     moreSlot.addEventListener("click", () => { const r = addSlotRow(null); r.d.focus(); });
 
@@ -1695,11 +1696,14 @@ textarea.in{resize:vertical;min-height:48px}
         setNotes(task, notes);
         if (moved) task.o = endKey(vals.due, task.id);   // nouvelle date : en fin de file de ce jour-là
       }
-      else { const t = mkTask(vals); setNotes(t, notes); setPieces(t, slots); t.o = endKey(vals.due, t.id); S.tasks.push(t); markFresh(t.id); }
+      else {
+        const t = mkTask(vals); setNotes(t, notes); setPieces(t, slots); t.o = endKey(vals.due, t.id); S.tasks.push(t); markFresh(t.id);
+        if (view === "semaine") agRecent.unshift(t.id);   // créée depuis l'agenda : en tête d'À placer, pour la glisser tout de suite
+      }
       if (preset.fromNote) removeNote(preset.fromNote);
       if (preset.fromIdea) removeIdea(preset.fromIdea);
       save(); closeSheet(); renderAll();
-      toast(task ? "Tâche modifiée" : "Tâche ajoutée dans " + scopeLabel(vals));
+      toast(task ? "Tâche modifiée" : "Tâche ajoutée dans " + scopeLabel(vals) + (view === "semaine" ? (slots.length ? ", posée dans l'agenda" : ", à placer") : ""));
     });
     const actions = [saveBtn, cancelBtn()];
     let focusGo = null;
@@ -2479,6 +2483,7 @@ textarea.in{resize:vertical;min-height:48px}
   const fMonth = new Intl.DateTimeFormat("fr-FR", { month: "long" });
   let agMode = window.matchMedia("(max-width: 699px)").matches ? "jour" : "semaine";
   let agDate = today, agShowAll = false, agStart = D0, agEnd = D1;
+  const agRecent = [];   // tâches créées depuis l'agenda pendant cette session, la plus récente d'abord
   const agSnap = (m) => Math.round(m / AG_SNAP) * AG_SNAP;
   const agY = (m) => (m - agStart) / 60 * AG_H;
   const agDays = () => (agMode === "jour" ? [startOfDay(agDate)] : Array.from({ length: 7 }, (_, i) => addDays(mondayOf(agDate), i)));
@@ -2507,7 +2512,7 @@ textarea.in{resize:vertical;min-height:48px}
     });
   }
   function agChip(t) {
-    return h("button", { type: "button", class: "ag-chip k-" + dom(t.d).color, "data-ag-chip": t.id, "data-open-task": t.id, title: "Glisser sur la grille pour placer, toucher pour ouvrir" },
+    return h("button", { type: "button", class: "ag-chip k-" + dom(t.d).color + (fresh.has(t.id) ? " fresh" : ""),"data-ag-chip": t.id, "data-open-task": t.id, title: "Glisser sur la grille pour placer, toucher pour ouvrir" },
       icon("grip"), h("span", { class: "tt", text: t.title }),
       t.slot ? h("small", { text: "reste " + durLabel(restToPlace(t)) }) : t.dur ? h("small", { text: durLabel(t.dur) }) : null);
   }
@@ -2549,12 +2554,14 @@ textarea.in{resize:vertical;min-height:48px}
       ["semaine", "jour"].map((m) => h("button", { type: "button", "data-ag-mode": m, "aria-pressed": String(agMode === m) }, m === "semaine" ? "Semaine" : "Jour")));
     const bar = h("div", { class: "ag-bar" }, h("h2", { id: "agTitle", text: agTitle() }),
       h("div", { class: "ag-nav" }, prev, h("button", { type: "button", class: "ghost", "data-ag": "today" }, "Aujourd'hui"), next), seg);
-    const place = h("div", { class: "ag-place", id: "agPlace" }, h("span", { class: "lbl", text: "À placer" }));
-    const todo = S.tasks.filter(toPlace).sort(byKey), LIM = 12;
+    const place = h("div", { class: "ag-place", id: "agPlace" }, h("span", { class: "lbl", text: "À placer" }),
+      h("button", { type: "button", class: "add", "data-add": "task", id: "agAdd" }, "+ Tâche"));   // 07/12 : ajouter sans quitter l'agenda
+    const rank = (t) => { const i = agRecent.indexOf(t.id); return i < 0 ? Infinity : i; };
+    const todo = S.tasks.filter(toPlace).sort((a, b) => (rank(a) - rank(b)) || byKey(a, b)), LIM = 12;
     todo.slice(0, agShowAll ? todo.length : LIM).forEach((t) => place.append(agChip(t)));
     if (todo.length > LIM) place.append(h("button", { type: "button", class: "ag-more", "data-ag": "more" }, agShowAll ? "Moins" : "+ " + (todo.length - LIM) + " autres"));
     if (!todo.length) place.append(h("span", { class: "ag-empty", text: "Toutes tes tâches à faire sont placées." }));
-    place.append(h("p", { class: "hint", text: "Glisse une tâche sur la grille, à l'heure où tu comptes la faire : son échéance ne change pas. Pour la retirer de l'agenda, ramène-la ici. Pour l'étaler sur plusieurs créneaux, coupe un bloc avec ✂, ou raccourcis-le : ce qui reste de sa durée prévue revient ici." }));
+    place.append(h("p", { class: "hint", text: "Glisse une tâche sur la grille, à l'heure où tu comptes la faire : son échéance ne change pas. Pour la retirer de l'agenda, ramène-la ici. Pour l'étaler sur plusieurs créneaux, coupe un bloc avec ✂, ou raccourcis-le : ce qui reste de sa durée prévue revient ici. Touche une case vide de la grille pour créer une tâche déjà posée à cette heure." }));
     const grid = h("div", { class: "ag-grid" + (agMode === "semaine" ? " week" : ""), style: "--cols:" + days.length + ";--agh:" + AG_H + "px" });
     grid.append(h("div"));
     days.forEach((d) => {
@@ -2650,6 +2657,13 @@ textarea.in{resize:vertical;min-height:48px}
     const t = ev.target instanceof Element ? ev.target : null;
     if (!t) return;
     const a = t.closest("[data-ag]"), md = t.closest("[data-ag-mode]"), dy = t.closest("[data-ag-day]"), cut = t.closest("[data-ag-cut]");
+    const col = t.classList.contains("ag-col") ? t : null;   // case vide de la grille (pas un bloc, pas un cours)
+    if (col && !agDrag) {   // 07/12 : nouvelle tâche déjà posée à ce jour et à ce quart d'heure
+      const r = col.getBoundingClientRect();
+      const s = Math.max(0, Math.min(1440 - AG_SNAP, Math.floor((agStart + (ev.clientY - r.top) / AG_H * 60) / AG_SNAP) * AG_SNAP));
+      openTaskDialog(null, { d: filter !== "tout" ? filter : null, slot: { d: col.dataset.d, s: s } });
+      return;
+    }
     if (cut) {   // ✂ (07/12) : le créneau devient deux créneaux qui se suivent ; on glisse ensuite l'un des deux ailleurs
       const pc = pieceOf(cut);
       if (!pc || pc.p.m < 30) return;
