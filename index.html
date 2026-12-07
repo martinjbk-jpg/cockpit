@@ -904,6 +904,9 @@ textarea.in{resize:vertical;min-height:48px}
   const SB_KEY = "sb_publishable_IS-r0jwhsL5GaE0keWWzfQ_QL4-4eXl";
   const AUTH_KEY = "cockpit.auth", SYNC_KEY = "cockpit.sync";
   const KINDS = { domain: "domains", theme: "themes", objective: "objectives", task: "tasks", idea: "ideas", note: "notes", event: "events" };   // event : 07/12 (une version plus ancienne l'ignore)
+  /* 07/12 : une version qui ne connaît pas un type (ex. event) le reçoit sans le garder, mais son curseur avance quand même.
+     Quand la liste des types change, l'appareil redemande donc tout au serveur une fois (sync.kinds garde la liste connue). */
+  const KINDS_SIG = Object.keys(KINDS).sort().join(",");
   const ORDERED = ["domains", "themes"];
   const PAGE = 500;
   class AuthError extends Error {}
@@ -1057,7 +1060,7 @@ textarea.in{resize:vertical;min-height:48px}
       const k = r.kind + ":" + r.id;
       if (r.deleted) dead.add(k); else if (validItem(r.kind, r.data, r.id)) live.set(k, r);
     });
-    const fresh = { user: auth.user.id, email: auth.user.email || "", cursor: maxCursor(rows, null), snap: {}, outbox: {}, last: null };
+    const fresh = { user: auth.user.id, email: auth.user.email || "", cursor: maxCursor(rows, null), snap: {}, outbox: {}, last: null, kinds: KINDS_SIG };
     if (!live.size) { sync = fresh; save(); return "first"; }   // compte vide : tout ce qui est ici part sur le serveur
     const N = { v: 3, domains: [], themes: [], notes: [], ideas: [], objectives: [], tasks: [], events: [], settings: S.settings };
     live.forEach((r, k) => { N[KINDS[r.kind]].push(Object.assign({}, r.data)); fresh.snap[k] = canon(r.data); });
@@ -1104,9 +1107,11 @@ textarea.in{resize:vertical;min-height:48px}
       if (sheet.open || drag || agDrag) pullDeferred = true;   // une fenêtre est ouverte (ou une tâche glissée) : on reçoit à la fermeture
       else {
         pullDeferred = false;
-        const rows = await pullRows(sync.cursor ? new Date(tms(sync.cursor) - 30000).toISOString() : null);
+        const full = sync.kinds !== KINDS_SIG;   // nouveaux types connus depuis la dernière synchro : tout reprendre
+        const rows = await pullRows(sync.cursor && !full ? new Date(tms(sync.cursor) - 30000).toISOString() : null);
         if (!sync) return;
         sync.cursor = maxCursor(rows, sync.cursor);
+        sync.kinds = KINDS_SIG;
         if (applyRows(rows)) { sortOrdered(S); save(); if (sheet.open || drag || agDrag) needRender = true; else renderAll(); }
         else persistSync();
       }
