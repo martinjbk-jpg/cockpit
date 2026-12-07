@@ -302,11 +302,16 @@ body.focus-open{overflow:hidden}
 .ag-b.short .ag-open{padding-top:1px;padding-bottom:1px}
 .ag-b.short .tt{display:block;white-space:nowrap;text-overflow:ellipsis}
 .ag-b.short .hm{display:none}
+.ag-cut{flex:none;border:0;background:transparent;color:var(--muted);font-size:12px;line-height:1;padding:3px 3px 0;cursor:pointer;font-family:inherit}
+.ag-cut:hover,.ag-cut:focus-visible{color:var(--accent)}
+.ag-b.lifting .ag-cut,.is-dragging .ag-cut{visibility:hidden}
+.slot-list{display:flex;flex-direction:column;gap:8px;margin-bottom:8px}
+.slot-m{font-family:var(--f-mono);font-size:11.5px;color:var(--muted)}
 .ag-resize{position:absolute;left:15px;right:0;bottom:0;height:10px;cursor:ns-resize;touch-action:none;-webkit-user-select:none;user-select:none}
 .ag-resize::after{content:"";position:absolute;left:50%;bottom:3px;width:18px;height:3px;margin-left:-9px;border-radius:2px;background:var(--line)}
 .ag-b.short .ag-resize{height:6px}
 .ag-b.short .ag-resize::after,.ag-b.mid .ag-resize::after{display:none}
-@media (max-width:900px){ .ag-grid.week .ag-b .check{display:none} }
+@media (max-width:900px){ .ag-grid.week .ag-b .check,.ag-grid.week .ag-cut{display:none} }
 .ag-ghost{position:absolute;left:2px;right:2px;border:2px dashed var(--accent);border-radius:7px;background:var(--accent-soft);font-family:var(--f-mono);font-size:11px;font-weight:600;color:var(--accent);padding:2px 6px;z-index:3;pointer-events:none}
 .ag-now{position:absolute;left:0;right:0;height:2px;background:var(--late);z-index:2;pointer-events:none}
 .ag-now::before{content:"";position:absolute;left:-5px;top:-4px;width:10px;height:10px;border-radius:50%;background:var(--late)}
@@ -776,6 +781,19 @@ textarea.in{resize:vertical;min-height:48px}
   };
   const slotOf = (x) => (x && validIso(x.d) && Number.isInteger(x.s) && Number.isInteger(x.m) && x.s >= 0 && x.m >= 5 && x.s + x.m <= 1440
     ? { d: x.d, s: x.s, m: x.m } : undefined);   // créneau dans l'agenda : jour, début et durée en minutes
+  /* Plusieurs créneaux pour une tâche (07/12) : "slots" les liste tous, dans l'ordre du temps, seulement s'il y en a au moins 2 ;
+     "slot" garde toujours le premier, pour qu'une version d'avant le 07/12 voie au moins celui-là. */
+  const bySlot = (a, b) => (a.d < b.d ? -1 : a.d > b.d ? 1 : a.s - b.s);
+  const slotsOf = (a) => (Array.isArray(a) ? a.map(slotOf).filter(Boolean) : []);   // créneaux valides de "slots" (setPieces trie et limite)
+  const pieces = (t) => (t.slots ? t.slots : t.slot ? [t.slot] : []);
+  function setPieces(t, arr) {
+    const ps = arr.filter(Boolean).sort(bySlot).slice(0, 20);
+    if (!ps.length) { delete t.slot; delete t.slots; return; }
+    t.slot = ps[0];
+    if (ps.length >= 2) t.slots = ps; else delete t.slots;
+  }
+  const placedMins = (t) => pieces(t).reduce((a, p) => a + p.m, 0);
+  const restToPlace = (t) => (t.dur ? t.dur - placedMins(t) : 0);   // durée prévue pas encore posée dans l'agenda
   const calsOf = (v) => {
     if (!Array.isArray(v)) return undefined;
     const out = [...new Set(v.filter((x) => typeof x === "string" && x.trim()).map((x) => x.trim().slice(0, 80)))].slice(0, 20);
@@ -815,13 +833,16 @@ textarea.in{resize:vertical;min-height:48px}
     s.tasks = (Array.isArray(d.tasks) ? d.tasks : []).filter((x) => x && str(x.title, 300).trim())
       .map((x) => {
         const dd = fixD(x.d);
-        return Object.assign(base(x), {
+        const t = Object.assign(base(x), {
           title: str(x.title, 300), d: dd, th: fixTh(x.th, dd), due: validIso(x.due),
           dur: (typeof x.dur === "number" && x.dur > 0 && x.dur <= 1440) ? x.dur : null,
           obj: objIds.has(x.obj) ? x.obj : null, done: !!x.done, doneAt: x.done ? (str(x.doneAt, 40) || null) : null,
           o: ordOf(x), notes: str(x.notes, 20000) || undefined,   // absents si vides : rien ne change pour les anciennes tâches
-          log: logOf(x.log), slot: slotOf(x.slot)
+          log: logOf(x.log)
         });
+        const sl = slotsOf(x.slots);
+        setPieces(t, sl.length ? sl : [slotOf(x.slot)]);   // créneaux d'agenda : "slot" seul, ou "slots" s'il y en a plusieurs
+        return t;
       });
     const thm = d.settings && d.settings.theme;
     s.settings.theme = ["light", "dark", "auto"].includes(thm) ? thm : "light";
@@ -1289,8 +1310,9 @@ textarea.in{resize:vertical;min-height:48px}
   }
   const blocksFor = (d) => {   // ce qui occupe une journée : cours et réunions (calendriers de l'iPhone) + tâches posées dans l'agenda
     const key = iso(d);
-    return eventsFor(d).concat(S.tasks.filter((t) => t.slot && t.slot.d === key)
-      .map((t) => ({ s: hm(t.slot.s), e: hm(Math.min(1440, t.slot.s + t.slot.m)), title: t.title, d: t.d, allDay: false, task: t.id, done: t.done })));
+    const out = eventsFor(d);
+    S.tasks.forEach((t) => pieces(t).forEach((p) => { if (p.d === key) out.push({ s: hm(p.s), e: hm(Math.min(1440, p.s + p.m)), title: t.title, d: t.d, allDay: false, task: t.id, done: t.done }); }));
+    return out;
   };
   const nowMins = () => { const n = new Date(); return n.getHours() * 60 + n.getMinutes(); };
 
@@ -1565,14 +1587,38 @@ textarea.in{resize:vertical;min-height:48px}
     dateIn.addEventListener("change", () => { st.due = validIso(dateIn.value); dueRow.set(st.due); });
     const durRow = choiceRow([{ v: 15, label: "15 min" }, { v: 30, label: "30 min" }, { v: 60, label: "1 h" }, { v: 120, label: "2 h" }, { v: null, label: "Aucune" }], st.dur, (v) => { st.dur = v; });
 
-    /* Créneau dans l'agenda (facultatif) : jour et heure de début ; la durée vient du créneau existant, sinon de la durée prévue, sinon 1 h */
-    const oldSlot = task && task.slot ? task.slot : null;
-    const slotDate = h("input", { type: "date", id: "f-slot-d", class: "in", "aria-label": "Jour dans l'agenda" });
-    const slotTime = h("input", { type: "time", id: "f-slot-t", class: "in", step: "900", "aria-label": "Heure de début dans l'agenda" });
-    slotDate.value = oldSlot ? oldSlot.d : ""; slotTime.value = oldSlot ? hm(oldSlot.s) : "";
-    const slotErr = h("p", { class: "err", hidden: true }, "Indique le jour et l'heure, ou retire la tâche de l'agenda.");
-    const unslot = h("button", { type: "button", class: "act small" }, "Retirer de l'agenda");
-    unslot.addEventListener("click", () => { slotDate.value = ""; slotTime.value = ""; slotErr.hidden = true; });
+    /* Créneaux dans l'agenda (facultatif, plusieurs depuis le 07/12) : une ligne jour + heure de début par créneau. Un créneau existant
+       garde sa durée ; un nouveau prend ce qui reste de la durée prévue (partagé entre les nouveaux) ; s'il ne reste rien, 1 h ;
+       pour une tâche pas encore posée, la durée prévue, sinon 1 h. */
+    const slotErr = h("p", { class: "err", hidden: true }, "Indique le jour et l'heure de chaque créneau, ou retire-le.");
+    const slotList = h("div", { class: "slot-list" });
+    const slotRows = [];
+    const relabelSlots = () => slotRows.forEach((r) => {
+      r.x.textContent = slotRows.length > 1 ? "Retirer" : "Retirer de l'agenda";
+      r.x.setAttribute("aria-label", slotRows.length > 1 ? "Retirer ce créneau" : "Retirer de l'agenda");
+    });
+    function addSlotRow(p) {
+      const first = !slotRows.length;
+      const dIn = h("input", { type: "date", id: first ? "f-slot-d" : null, class: "in", "aria-label": "Jour dans l'agenda" });
+      const tIn = h("input", { type: "time", id: first ? "f-slot-t" : null, class: "in", step: "900", "aria-label": "Heure de début dans l'agenda" });
+      dIn.value = p ? p.d : ""; tIn.value = p ? hm(p.s) : "";
+      const x = h("button", { type: "button", class: "act small" }, "Retirer de l'agenda");
+      const r = { d: dIn, t: tIn, m: p ? p.m : null, x: x };
+      r.el = h("div", { class: "slot-row" }, dIn, tIn, p ? h("small", { class: "slot-m", text: durLabel(p.m) }) : null, x);
+      x.addEventListener("click", () => {
+        slotErr.hidden = true;
+        if (slotRows.length === 1) { dIn.value = ""; tIn.value = ""; r.m = null; const m = r.el.querySelector(".slot-m"); if (m) m.remove(); return; }
+        slotRows.splice(slotRows.indexOf(r), 1); r.el.remove();
+        if (r.d.id) { slotRows[0].d.id = "f-slot-d"; slotRows[0].t.id = "f-slot-t"; }
+        relabelSlots();
+      });
+      slotRows.push(r); slotList.append(r.el); relabelSlots();
+      return r;
+    }
+    const oldPieces = task ? pieces(task) : [];
+    (oldPieces.length ? oldPieces : [null]).forEach(addSlotRow);
+    const moreSlot = h("button", { type: "button", class: "act small", id: "f-slot-more" }, "+ Un autre créneau");
+    moreSlot.addEventListener("click", () => { const r = addSlotRow(null); r.d.focus(); });
 
     /* Notes de la tâche : pour une tâche existante, enregistrées pendant la frappe (rien à perdre en réunion) */
     const notesIn = h("textarea", { id: "f-notes", class: "in notes-in", rows: "5", placeholder: "Sujets à aborder, angles, ce qui s'est dit…" });
@@ -1628,20 +1674,28 @@ textarea.in{resize:vertical;min-height:48px}
       const title = titleIn.value.trim();
       if (!title) { err.hidden = false; titleIn.focus(); return; }
       const vals = { title: title.slice(0, 300), d: st.d, th: st.th, due: st.due, dur: st.dur, obj: st.obj };
-      const sd = validIso(slotDate.value), tm = /^\d{2}:\d{2}/.test(slotTime.value) ? mins(slotTime.value.slice(0, 5)) : null;
-      if (!sd !== (tm === null)) { slotErr.hidden = false; return; }
-      let slot = null;
-      if (sd) { const m0 = (oldSlot && oldSlot.m) || vals.dur || 60; slot = { d: sd, s: tm, m: Math.max(5, Math.min(m0, 1440 - tm)) }; if (slot.s + slot.m > 1440) slot = null; }
+      const ps = [];
+      for (const r of slotRows) {
+        const sd = validIso(r.d.value), tm = /^\d{2}:\d{2}/.test(r.t.value) ? mins(r.t.value.slice(0, 5)) : null;
+        if (!sd !== (tm === null)) { slotErr.hidden = false; return; }
+        if (sd) ps.push({ d: sd, s: tm, m: r.m });
+      }
+      const kept = ps.reduce((a, p) => a + (p.m || 0), 0), nNew = ps.filter((p) => !p.m).length, rest = vals.dur ? vals.dur - kept : 0;
+      const slots = ps.map((p) => {
+        const m0 = p.m || (rest >= 15 ? Math.max(15, agSnap(rest / nNew)) : kept ? 60 : vals.dur || 60);
+        const m = Math.max(5, Math.min(m0, 1440 - p.s));
+        return p.s + m <= 1440 ? { d: p.d, s: p.s, m: m } : null;
+      }).filter(Boolean);
       const notes = notesIn.value.slice(0, 20000);
       clearTimeout(notesTimer); notesTimer = null;
       if (task) {
         const moved = (task.due || null) !== (vals.due || null);
         Object.assign(task, vals, { upd: nowIso() });
-        if (slot) task.slot = slot; else delete task.slot;
+        setPieces(task, slots);
         setNotes(task, notes);
         if (moved) task.o = endKey(vals.due, task.id);   // nouvelle date : en fin de file de ce jour-là
       }
-      else { const t = mkTask(vals); setNotes(t, notes); if (slot) t.slot = slot; t.o = endKey(vals.due, t.id); S.tasks.push(t); markFresh(t.id); }
+      else { const t = mkTask(vals); setNotes(t, notes); setPieces(t, slots); t.o = endKey(vals.due, t.id); S.tasks.push(t); markFresh(t.id); }
       if (preset.fromNote) removeNote(preset.fromNote);
       if (preset.fromIdea) removeIdea(preset.fromIdea);
       save(); closeSheet(); renderAll();
@@ -1697,7 +1751,7 @@ textarea.in{resize:vertical;min-height:48px}
       field("Thème", [thF.el]),
       field("Objectif", [objSel], "f-obj"),
       field("Échéance", [dueRow, dateIn]),
-      field("Dans l'agenda (facultatif)", [h("div", { class: "slot-row" }, slotDate, slotTime, unslot), slotErr, h("p", { class: "hint", text: "Quand tu comptes la faire. Tu peux aussi la glisser sur la grille de l'onglet Agenda." })]),
+      field("Dans l'agenda (facultatif)", [slotList, moreSlot, slotErr, h("p", { class: "hint", text: "Quand tu comptes la faire, en un ou plusieurs créneaux. Tu peux aussi la glisser sur la grille de l'onglet Agenda, et la couper en deux avec ✂." })]),
       field("Durée prévue (facultatif)", [durRow]),
       toIdea ? field("C'est plutôt une note ?", [toIdea, h("p", { class: "hint", text: "Elle devient une idée : elle garde son titre, ses notes, son domaine, son thème et son objectif, et quitte l'agenda. L'échéance, la durée prévue et le temps passé ne sont pas repris." })]) : null
     ], actions);
@@ -2428,7 +2482,13 @@ textarea.in{resize:vertical;min-height:48px}
   const agSnap = (m) => Math.round(m / AG_SNAP) * AG_SNAP;
   const agY = (m) => (m - agStart) / 60 * AG_H;
   const agDays = () => (agMode === "jour" ? [startOfDay(agDate)] : Array.from({ length: 7 }, (_, i) => addDays(mondayOf(agDate), i)));
-  const slotTasks = (key) => S.tasks.filter((t) => t.slot && t.slot.d === key && passD(t));
+  const slotPieces = (key) => {   // créneaux posés ce jour-là : { t: tâche, p: créneau, k: rang, n: nombre de créneaux de la tâche }
+    const out = [];
+    S.tasks.forEach((t) => { if (!passD(t)) return; const ps = pieces(t); ps.forEach((p, k) => { if (p.d === key) out.push({ t: t, p: p, k: k, n: ps.length }); }); });
+    return out;
+  };
+  const toPlace = (t) => !t.done && passD(t) && (!t.slot || restToPlace(t) >= 15);   // pas posée, ou durée prévue pas toute posée
+  const pieceOf = (el) => { const b = el.closest(".ag-b"), t = b && S.tasks.find((x) => x.id === b.dataset.agB); const p = t && pieces(t)[Number(b.dataset.k)]; return p ? { t: t, p: p, k: Number(b.dataset.k) } : null; };
   function agTitle() {
     if (agMode === "jour") return cap(fLong.format(agDate));
     const mo = mondayOf(agDate), su = addDays(mo, 6);
@@ -2448,21 +2508,24 @@ textarea.in{resize:vertical;min-height:48px}
   }
   function agChip(t) {
     return h("button", { type: "button", class: "ag-chip k-" + dom(t.d).color, "data-ag-chip": t.id, "data-open-task": t.id, title: "Glisser sur la grille pour placer, toucher pour ouvrir" },
-      icon("grip"), h("span", { class: "tt", text: t.title }), t.dur ? h("small", { text: durLabel(t.dur) }) : null);
+      icon("grip"), h("span", { class: "tt", text: t.title }),
+      t.slot ? h("small", { text: "reste " + durLabel(restToPlace(t)) }) : t.dur ? h("small", { text: durLabel(t.dur) }) : null);
   }
   function agBlock(x) {
-    const t = x.t, m = t.slot.m;
+    const t = x.t, p = x.p, m = p.m, nth = x.n > 1 ? " · " + (x.k + 1) + "/" + x.n : "";
     const size = m <= 30 ? " short" : m < 75 ? " mid" : "";   // court : le titre seul ; moyen : heure + titre sur une ligne ; long : titre sur plusieurs lignes
-    const b = h("div", { class: "ag-b k-" + dom(t.d).color + (t.done ? " done" : "") + size, "data-ag-b": t.id });
-    b.style.top = (agY(t.slot.s) + 1) + "px";
+    const b = h("div", { class: "ag-b k-" + dom(t.d).color + (t.done ? " done" : "") + size, "data-ag-b": t.id, "data-k": x.k });
+    b.style.top = (agY(p.s) + 1) + "px";
     b.style.height = Math.max(18, m / 60 * AG_H - 2) + "px";
     b.style.setProperty("--l", x.lane); b.style.setProperty("--n", x.lanes);
-    const g = h("button", { type: "button", class: "ag-grip", "aria-label": "Déplacer « " + t.title + " » (flèches : 15 min, ou un jour)" });
+    const g = h("button", { type: "button", class: "ag-grip", "aria-label": "Déplacer « " + t.title + " »" + (nth ? ", créneau " + (x.k + 1) + " sur " + x.n : "") + " (flèches : 15 min, ou un jour)" });
     g.innerHTML = ICONS.grip;
+    const cut = !t.done && m >= 30 && size !== " short"   // couper en deux : chaque moitié garde au moins 15 min
+      ? h("button", { type: "button", class: "ag-cut", "data-ag-cut": "1", title: "Couper en deux créneaux", "aria-label": "Couper « " + t.title + " » en deux créneaux" }, "✂") : null;
     b.append(g, checkBtn(t),
-      h("button", { type: "button", class: "ag-open", "data-open-task": t.id, "aria-label": t.title + ", " + hm(t.slot.s) + "-" + hm(t.slot.s + m) },
-        h("span", { class: "hm", text: agMode === "jour" ? hm(t.slot.s) + "-" + hm(t.slot.s + m) : hm(t.slot.s) }), h("span", { class: "tt", text: t.title })),
-      h("div", { class: "ag-resize", title: "Glisser pour changer la durée" }));
+      h("button", { type: "button", class: "ag-open", "data-open-task": t.id, "aria-label": t.title + ", " + hm(p.s) + "-" + hm(p.s + m) + (nth ? ", créneau " + (x.k + 1) + " sur " + x.n : "") },
+        h("span", { class: "hm", text: (agMode === "jour" ? hm(p.s) + "-" + hm(p.s + m) : hm(p.s)) + nth }), h("span", { class: "tt", text: t.title })),
+      cut, h("div", { class: "ag-resize", title: "Glisser pour changer la durée" }));
     return b;
   }
   function paintAgNow() {
@@ -2478,7 +2541,7 @@ textarea.in{resize:vertical;min-height:48px}
     const days = agDays(), tk = iso(today);
     agStart = D0; agEnd = D1;   // 7 h - 22 h, élargi si une tâche ou un cours est en dehors
     const evDay = new Map(days.map((d) => [iso(d), eventsFor(d).filter(passD)]));
-    days.forEach((d) => slotTasks(iso(d)).forEach((t) => { agStart = Math.min(agStart, Math.floor(t.slot.s / 60) * 60); agEnd = Math.max(agEnd, Math.ceil((t.slot.s + t.slot.m) / 60) * 60); }));
+    days.forEach((d) => slotPieces(iso(d)).forEach(({ p }) => { agStart = Math.min(agStart, Math.floor(p.s / 60) * 60); agEnd = Math.max(agEnd, Math.ceil((p.s + p.m) / 60) * 60); }));
     evDay.forEach((list) => list.forEach((e) => { if (!e.allDay) { agStart = Math.min(agStart, Math.floor(e.sm / 60) * 60); agEnd = Math.max(agEnd, Math.min(1440, Math.ceil(e.em / 60) * 60)); } }));
     const prev = h("button", { type: "button", class: "icon-btn", "data-ag": "prev", "aria-label": agMode === "jour" ? "Jour précédent" : "Semaine précédente" }, icon("back"));
     const next = h("button", { type: "button", class: "icon-btn flip", "data-ag": "next", "aria-label": agMode === "jour" ? "Jour suivant" : "Semaine suivante" }, icon("back"));
@@ -2487,11 +2550,11 @@ textarea.in{resize:vertical;min-height:48px}
     const bar = h("div", { class: "ag-bar" }, h("h2", { id: "agTitle", text: agTitle() }),
       h("div", { class: "ag-nav" }, prev, h("button", { type: "button", class: "ghost", "data-ag": "today" }, "Aujourd'hui"), next), seg);
     const place = h("div", { class: "ag-place", id: "agPlace" }, h("span", { class: "lbl", text: "À placer" }));
-    const todo = S.tasks.filter((t) => !t.done && !t.slot && passD(t)).sort(byKey), LIM = 12;
+    const todo = S.tasks.filter(toPlace).sort(byKey), LIM = 12;
     todo.slice(0, agShowAll ? todo.length : LIM).forEach((t) => place.append(agChip(t)));
     if (todo.length > LIM) place.append(h("button", { type: "button", class: "ag-more", "data-ag": "more" }, agShowAll ? "Moins" : "+ " + (todo.length - LIM) + " autres"));
     if (!todo.length) place.append(h("span", { class: "ag-empty", text: "Toutes tes tâches à faire sont placées." }));
-    place.append(h("p", { class: "hint", text: "Glisse une tâche sur la grille, à l'heure où tu comptes la faire : son échéance ne change pas. Pour la retirer de l'agenda, ramène-la ici." }));
+    place.append(h("p", { class: "hint", text: "Glisse une tâche sur la grille, à l'heure où tu comptes la faire : son échéance ne change pas. Pour la retirer de l'agenda, ramène-la ici. Pour l'étaler sur plusieurs créneaux, coupe un bloc avec ✂, ou raccourcis-le : ce qui reste de sa durée prévue revient ici." }));
     const grid = h("div", { class: "ag-grid" + (agMode === "semaine" ? " week" : ""), style: "--cols:" + days.length + ";--agh:" + AG_H + "px" });
     grid.append(h("div"));
     days.forEach((d) => {
@@ -2511,7 +2574,7 @@ textarea.in{resize:vertical;min-height:48px}
     days.forEach((d) => {
       const key = iso(d);
       const col = h("div", { class: "ag-col" + (key === tk ? " today" : "") + (d.getDay() % 6 === 0 ? " we" : ""), "data-d": key, style: "height:" + H });
-      const items = slotTasks(key).map((t) => ({ t: t, s: t.slot.s, e: t.slot.s + t.slot.m }))
+      const items = slotPieces(key).map((x) => Object.assign(x, { s: x.p.s, e: x.p.s + x.p.m }))
         .concat(evDay.get(key).filter((e) => !e.allDay).map((e) => ({ ev: e, s: e.sm, e: Math.max(e.em, e.sm + 15) })));
       layoutLanes(items);
       items.forEach((x) => col.append(x.ev ? agEvBlock(x) : agBlock(x)));
@@ -2586,8 +2649,16 @@ textarea.in{resize:vertical;min-height:48px}
   $("#agendaBox").addEventListener("click", (ev) => {
     const t = ev.target instanceof Element ? ev.target : null;
     if (!t) return;
-    const a = t.closest("[data-ag]"), md = t.closest("[data-ag-mode]"), dy = t.closest("[data-ag-day]");
-    if (a) {
+    const a = t.closest("[data-ag]"), md = t.closest("[data-ag-mode]"), dy = t.closest("[data-ag-day]"), cut = t.closest("[data-ag-cut]");
+    if (cut) {   // ✂ (07/12) : le créneau devient deux créneaux qui se suivent ; on glisse ensuite l'un des deux ailleurs
+      const pc = pieceOf(cut);
+      if (!pc || pc.p.m < 30) return;
+      const p = pc.p, m1 = Math.min(p.m - 15, Math.max(15, agSnap(p.m / 2))), ps = pieces(pc.t).slice();
+      ps.splice(pc.k, 1, { d: p.d, s: p.s, m: m1 }, { d: p.d, s: p.s + m1, m: p.m - m1 });
+      setPieces(pc.t, ps); pc.t.upd = nowIso(); save(); renderAll();
+      toast("Coupée en deux : glisse un des morceaux ailleurs");
+    }
+    else if (a) {
       const k = a.dataset.ag;
       if (k === "prev" || k === "next") agDate = addDays(agDate, (agMode === "jour" ? 1 : 7) * (k === "prev" ? -1 : 1));
       else if (k === "today") agDate = today;
@@ -2651,12 +2722,15 @@ textarea.in{resize:vertical;min-height:48px}
     const t = S.tasks.find((x) => x.id === g.id);
     if (commit && g.moved && t) {
       let changed = false;
-      if (g.kind === "resize") { if (t.slot && t.slot.m !== g.m) { t.slot = { d: t.slot.d, s: t.slot.s, m: g.m }; changed = true; } }
-      else if (g.target === "strip") { if (t.slot) { delete t.slot; changed = true; toast("Retirée de l'agenda"); } }
+      const ps = pieces(t).slice(), p = g.kind === "chip" ? null : ps[g.k];
+      if (g.kind === "resize") { if (p && p.m !== g.m) { ps[g.k] = { d: p.d, s: p.s, m: g.m }; changed = true; } }
+      else if (g.target === "strip") { if (p) { ps.splice(g.k, 1); changed = true; toast(ps.length ? "Créneau retiré de l'agenda" : "Retirée de l'agenda"); } }
       else if (g.target && g.target.d) {
         const ns = { d: g.target.d, s: g.target.s, m: g.m };
-        if (!t.slot || t.slot.d !== ns.d || t.slot.s !== ns.s) { t.slot = ns; changed = true; }
+        if (g.kind === "chip") { ps.push(ns); changed = true; }   // depuis À placer : un créneau de plus (le premier, ou ce qui reste à placer)
+        else if (p && (p.d !== ns.d || p.s !== ns.s)) { ps[g.k] = ns; changed = true; }
       }
+      if (changed) setPieces(t, ps);
       if (changed) { t.upd = nowIso(); save(); }
     }
     if (g.moved) agNoClick = Date.now() + 450;   // le relâchement ne doit pas ouvrir la tâche
@@ -2669,13 +2743,13 @@ textarea.in{resize:vertical;min-height:48px}
     if (!el || drag || agDrag || ev.isPrimary === false || (ev.pointerType === "mouse" && ev.button !== 0)) return;
     const kind = el.classList.contains("ag-chip") ? "chip" : el.classList.contains("ag-grip") ? "move" : "resize";
     const id = kind === "chip" ? el.dataset.agChip : el.closest(".ag-b").dataset.agB;
-    const t = S.tasks.find((x) => x.id === id);
-    if (!t || (kind !== "chip" && !t.slot)) return;
+    const t = S.tasks.find((x) => x.id === id), pc = kind === "chip" ? null : pieceOf(el);
+    if (!t || (kind !== "chip" && !pc)) return;
     ev.preventDefault();
     const g = { kind: kind, id: id, pid: ev.pointerId, sx: ev.clientX, sy: ev.clientY, cx: ev.clientX, cy: ev.clientY, moved: false, src: el, raf: 0, ghost: null, float: null, target: null, touch: ev.pointerType !== "mouse", off: 0 };
-    if (kind === "chip") g.m = Math.min(t.dur || 60, D1 - D0);
+    if (kind === "chip") g.m = Math.min(t.slot ? agSnap(restToPlace(t)) : t.dur || 60, D1 - D0);
     else {
-      g.el = el.closest(".ag-b"); g.d = t.slot.d; g.s = t.slot.s; g.m = t.slot.m;
+      g.k = pc.k; g.el = el.closest(".ag-b"); g.d = pc.p.d; g.s = pc.p.s; g.m = pc.p.m;
       if (kind === "move") g.off = (ev.clientY - g.el.getBoundingClientRect().top) / AG_H * 60;
     }
     try { el.setPointerCapture(ev.pointerId); } catch (e) { /* capture impossible : le document suit quand même */ }
@@ -2711,18 +2785,20 @@ textarea.in{resize:vertical;min-height:48px}
   document.addEventListener("keydown", (ev) => {   // clavier : flèches haut et bas = 15 min, gauche et droite = un jour
     const gr = ev.target instanceof Element ? ev.target.closest(".ag-grip") : null;
     if (!gr || agDrag || !["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"].includes(ev.key)) return;
-    const t = S.tasks.find((x) => x.id === gr.closest(".ag-b").dataset.agB);
-    if (!t || !t.slot) return;
+    const pc = pieceOf(gr);
+    if (!pc) return;
     ev.preventDefault();
-    let d = t.slot.d, st = t.slot.s;
-    const m = t.slot.m;
+    const t = pc.t, m = pc.p.m;
+    let d = pc.p.d, st = pc.p.s;
     if (ev.key === "ArrowUp") st = Math.max(0, st - AG_SNAP);
     else if (ev.key === "ArrowDown") st = Math.min(1440 - m, st + AG_SNAP);
     else d = iso(addDays(fromIso(d), ev.key === "ArrowLeft" ? -1 : 1));
-    t.slot = { d: d, s: st, m: m }; t.upd = nowIso(); save();
+    const ns = { d: d, s: st, m: m }, ps = pieces(t).slice();
+    ps[pc.k] = ns; setPieces(t, ps); t.upd = nowIso(); save();
     if (agMode === "jour" ? d !== iso(agDate) : iso(mondayOf(fromIso(d))) !== iso(mondayOf(agDate))) agDate = fromIso(d);
     renderAll();
-    const back = Array.from(document.querySelectorAll(".ag-b")).find((x) => x.dataset.agB === t.id);
+    const k = pieces(t).indexOf(ns);   // le rang peut changer si le créneau passe avant ou après un autre
+    const back = Array.from(document.querySelectorAll(".ag-b")).find((x) => x.dataset.agB === t.id && Number(x.dataset.k) === k);
     if (back) back.querySelector(".ag-grip").focus();
   });
 
