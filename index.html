@@ -780,15 +780,19 @@ textarea.in{resize:vertical;min-height:48px}
       .slice(0, 2000).map((x) => ({ d: x.d, m: x.m, s: x.s }));
     return out.length ? out : undefined;
   };
-  const slotOf = (x) => (x && validIso(x.d) && Number.isInteger(x.s) && Number.isInteger(x.m) && x.s >= 0 && x.m >= 5 && x.s + x.m <= 1440
-    ? { d: x.d, s: x.s, m: x.m } : undefined);   // créneau dans l'agenda : jour, début et durée en minutes
+  /* 07/12 : la journée de l'agenda va jusqu'à 2 h du matin. Un créneau entre minuit et 2 h est rangé la veille, de 24 h à 26 h
+     (s jusqu'à 1560), pour s'afficher en bas de la colonne de la veille. */
+  const DAY_END = 26 * 60, NIGHT = 2 * 60;
+  const nightOf = (p) => (p && p.s < NIGHT && p.s + p.m <= NIGHT ? { d: iso(addDays(fromIso(p.d), -1)), s: p.s + 1440, m: p.m } : p);
+  const slotOf = (x) => (x && validIso(x.d) && Number.isInteger(x.s) && Number.isInteger(x.m) && x.s >= 0 && x.m >= 5 && x.s + x.m <= DAY_END
+    ? nightOf({ d: x.d, s: x.s, m: x.m }) : undefined);   // créneau dans l'agenda : jour, début et durée en minutes
   /* Plusieurs créneaux pour une tâche (07/12) : "slots" les liste tous, dans l'ordre du temps, seulement s'il y en a au moins 2 ;
      "slot" garde toujours le premier, pour qu'une version d'avant le 07/12 voie au moins celui-là. */
   const bySlot = (a, b) => (a.d < b.d ? -1 : a.d > b.d ? 1 : a.s - b.s);
   const slotsOf = (a) => (Array.isArray(a) ? a.map(slotOf).filter(Boolean) : []);   // créneaux valides de "slots" (setPieces trie et limite)
   const pieces = (t) => (t.slots ? t.slots : t.slot ? [t.slot] : []);
   function setPieces(t, arr) {
-    const ps = arr.filter(Boolean).sort(bySlot).slice(0, 20);
+    const ps = arr.filter(Boolean).map(nightOf).sort(bySlot).slice(0, 20);
     if (!ps.length) { delete t.slot; delete t.slots; return; }
     t.slot = ps[0];
     if (ps.length >= 2) t.slots = ps; else delete t.slots;
@@ -1232,7 +1236,8 @@ textarea.in{resize:vertical;min-height:48px}
   }
   const byObjDue = (a, b) => { const x = a.due || "9999-99-99", y = b.due || "9999-99-99"; return x < y ? -1 : x > y ? 1 : a.title.localeCompare(b.title, "fr"); };
   const newest = (a, b) => (a.created < b.created ? 1 : a.created > b.created ? -1 : 0);
-  const hm = (m) => pad(Math.floor(m / 60)) + ":" + pad(m % 60);
+  const hm = (m) => pad(Math.floor(m / 60) % 24) + ":" + pad(m % 60);   // 07/12 : 24:30 (nuit rangée la veille) s'affiche 00:30
+  const sOf = (e) => (typeof e.sm === "number" ? e.sm : mins(e.s)), eOf = (e) => (typeof e.em === "number" ? e.em : mins(e.e));
 
   /* Cours et réunions (27/11) : envoyés par le raccourci de l'iPhone au serveur (agenda_deposer), lus avec agenda_lire,
      gardés sur l'appareil pour rester visibles hors ligne. Lecture seule : ils se modifient dans l'appli Calendrier.
@@ -1312,7 +1317,7 @@ textarea.in{resize:vertical;min-height:48px}
   const blocksFor = (d) => {   // ce qui occupe une journée : cours et réunions (calendriers de l'iPhone) + tâches posées dans l'agenda
     const key = iso(d);
     const out = eventsFor(d);
-    S.tasks.forEach((t) => pieces(t).forEach((p) => { if (p.d === key) out.push({ s: hm(p.s), e: hm(Math.min(1440, p.s + p.m)), title: t.title, d: t.d, allDay: false, task: t.id, done: t.done }); }));
+    S.tasks.forEach((t) => pieces(t).forEach((p) => { if (p.d === key) out.push({ s: hm(p.s), e: hm(p.s + p.m), sm: p.s, em: p.s + p.m, title: t.title, d: t.d, allDay: false, task: t.id, done: t.done }); }));
     return out;
   };
   const nowMins = () => { const n = new Date(); return n.getHours() * 60 + n.getMinutes(); };
@@ -1602,7 +1607,7 @@ textarea.in{resize:vertical;min-height:48px}
       const first = !slotRows.length;
       const dIn = h("input", { type: "date", id: first ? "f-slot-d" : null, class: "in", "aria-label": "Jour dans l'agenda" });
       const tIn = h("input", { type: "time", id: first ? "f-slot-t" : null, class: "in", step: "900", "aria-label": "Heure de début dans l'agenda" });
-      dIn.value = p ? p.d : ""; tIn.value = p ? hm(p.s) : "";
+      dIn.value = p ? (p.s >= 1440 ? iso(addDays(fromIso(p.d), 1)) : p.d) : ""; tIn.value = p ? hm(p.s) : "";   // nuit : le lendemain, à sa vraie heure
       const x = h("button", { type: "button", class: "act small" }, "Retirer de l'agenda");
       const r = { d: dIn, t: tIn, m: p && p.m ? p.m : null, x: x };
       r.el = h("div", { class: "slot-row" }, dIn, tIn, r.m ? h("small", { class: "slot-m", text: durLabel(r.m) }) : null, x);
@@ -1684,8 +1689,9 @@ textarea.in{resize:vertical;min-height:48px}
       const kept = ps.reduce((a, p) => a + (p.m || 0), 0), nNew = ps.filter((p) => !p.m).length, rest = vals.dur ? vals.dur - kept : 0;
       const slots = ps.map((p) => {
         const m0 = p.m || (rest >= 15 ? Math.max(15, agSnap(rest / nNew)) : kept ? 60 : vals.dur || 60);
-        const m = Math.max(5, Math.min(m0, 1440 - p.s));
-        return p.s + m <= 1440 ? { d: p.d, s: p.s, m: m } : null;
+        const q = p.s < NIGHT ? { d: iso(addDays(fromIso(p.d), -1)), s: p.s + 1440 } : p;   // entre minuit et 2 h : la nuit de la veille
+        const m = Math.max(5, Math.min(m0, DAY_END - q.s));
+        return { d: q.d, s: q.s, m: m };
       }).filter(Boolean);
       const notes = notesIn.value.slice(0, 20000);
       clearTimeout(notesTimer); notesTimer = null;
@@ -1755,7 +1761,7 @@ textarea.in{resize:vertical;min-height:48px}
       field("Thème", [thF.el]),
       field("Objectif", [objSel], "f-obj"),
       field("Échéance", [dueRow, dateIn]),
-      field("Dans l'agenda (facultatif)", [slotList, moreSlot, slotErr, h("p", { class: "hint", text: "Quand tu comptes la faire, en un ou plusieurs créneaux. Tu peux aussi la glisser sur la grille de l'onglet Agenda, et la couper en deux avec ✂." })]),
+      field("Dans l'agenda (facultatif)", [slotList, moreSlot, slotErr, h("p", { class: "hint", text: "Quand tu comptes la faire, en un ou plusieurs créneaux. Tu peux aussi la glisser sur la grille de l'onglet Agenda. ✂ sur un bloc la coupe en deux tâches (chacune sa case et ses notes)." })]),
       field("Durée prévue (facultatif)", [durRow]),
       toIdea ? field("C'est plutôt une note ?", [toIdea, h("p", { class: "hint", text: "Elle devient une idée : elle garde son titre, ses notes, son domaine, son thème et son objectif, et quitte l'agenda. L'échéance, la durée prévue et le temps passé ne sont pas repris." })]) : null
     ], actions);
@@ -2211,12 +2217,12 @@ textarea.in{resize:vertical;min-height:48px}
     else {
       const from = Math.max(now, D0);
       let busyM = 0;
-      all.forEach((e) => { const s = Math.max(mins(e.s), from), en = Math.min(mins(e.e), D1); if (en > s) busyM += en - s; });
+      all.forEach((e) => { const s = Math.max(sOf(e), from), en = Math.min(eOf(e), D1); if (en > s) busyM += en - s; });
       free = "Libre d'ici 22 h : " + dur(D1 - from - busyM);
     }
     const track = h("div", { class: "track" });
     all.forEach((e) => {
-      const s = mins(e.s), en = mins(e.e);
+      const s = sOf(e), en = eOf(e);
       const b = h("div", { class: "blk k-" + dom(e.d).color + (en <= now ? " past" : "") + (passD(e) ? "" : " dim"), title: e.s + "-" + e.e + " " + e.title }, h("span", { text: e.title }));
       b.style.left = pct(s) + "%";
       b.style.width = (pct(en) - pct(s)) + "%";
@@ -2237,12 +2243,12 @@ textarea.in{resize:vertical;min-height:48px}
   function renderAgenda() {
     const now = nowMins();
     const evs = blocksFor(today).filter(passD);
-    const timed = evs.filter((e) => !e.allDay).sort((a, b) => mins(a.s) - mins(b.s));
-    const cur = timed.find((e) => mins(e.s) <= now && now < mins(e.e));
-    const nxt = timed.find((e) => mins(e.s) > now);
+    const timed = evs.filter((e) => !e.allDay).sort((a, b) => sOf(a) - sOf(b));
+    const cur = timed.find((e) => sOf(e) <= now && now < eOf(e));
+    const nxt = timed.find((e) => sOf(e) > now);
     let k, v, s;
-    if (cur) { k = "En cours"; v = cur.title; s = "Jusqu'à " + cur.e + ", encore " + dur(mins(cur.e) - now); }
-    else if (nxt) { k = "Prochain"; v = nxt.title; s = nxt.s + ", dans " + dur(mins(nxt.s) - now); }
+    if (cur) { k = "En cours"; v = cur.title; s = "Jusqu'à " + cur.e + ", encore " + dur(eOf(cur) - now); }
+    else if (nxt) { k = "Prochain"; v = nxt.title; s = nxt.s + ", dans " + dur(sOf(nxt) - now); }
     else { k = "Agenda"; v = "Plus rien de prévu aujourd'hui"; s = timed.length ? "Ta journée est finie." : "Aucun créneau dans cette vue aujourd'hui."; }
     const nc = $("#nextCard");
     nc.textContent = "";
@@ -2255,7 +2261,7 @@ textarea.in{resize:vertical;min-height:48px}
     ol.textContent = "";
     if (!timed.length) { ol.append(h("li", null, h("span", { class: "empty", text: "Rien de placé aujourd'hui. Glisse des tâches dans l'onglet Agenda." }))); return; }
     timed.forEach((e) => {
-      const st = mins(e.e) <= now ? "past" : (mins(e.s) <= now ? "current" : "");
+      const st = eOf(e) <= now ? "past" : (sOf(e) <= now ? "current" : "");
       ol.append(h("li", { class: st + (e.ext ? " ext" : "") }, h("span", { class: "time", text: e.s + "-" + e.e }), h("span", { class: "ev" }, h("span", { class: "dot k-" + dom(e.d).color }),
         e.ext ? h("button", { type: "button", class: "evlink", "data-ag-ev": e.id, "data-day": e.day }, e.title, e.lieu ? h("small", { text: " · " + e.lieu }) : null)
           : h("span", { text: (e.done ? "✓ " : "") + e.title }))));
@@ -2482,7 +2488,7 @@ textarea.in{resize:vertical;min-height:48px}
   const AG_H = 44, AG_SNAP = 15;
   const fMonth = new Intl.DateTimeFormat("fr-FR", { month: "long" });
   let agMode = window.matchMedia("(max-width: 699px)").matches ? "jour" : "semaine";
-  let agDate = today, agShowAll = false, agStart = D0, agEnd = D1;
+  let agDate = today, agShowAll = false, agStart = D0, agEnd = DAY_END;
   const agRecent = [];   // tâches créées depuis l'agenda pendant cette session, la plus récente d'abord
   const agSnap = (m) => Math.round(m / AG_SNAP) * AG_SNAP;
   const agY = (m) => (m - agStart) / 60 * AG_H;
@@ -2526,28 +2532,31 @@ textarea.in{resize:vertical;min-height:48px}
     const g = h("button", { type: "button", class: "ag-grip", "aria-label": "Déplacer « " + t.title + " »" + (nth ? ", créneau " + (x.k + 1) + " sur " + x.n : "") + " (flèches : 15 min, ou un jour)" });
     g.innerHTML = ICONS.grip;
     const cut = !t.done && m >= 30 && size !== " short"   // couper en deux : chaque moitié garde au moins 15 min
-      ? h("button", { type: "button", class: "ag-cut", "data-ag-cut": "1", title: "Couper en deux créneaux", "aria-label": "Couper « " + t.title + " » en deux créneaux" }, "✂") : null;
+      ? h("button", { type: "button", class: "ag-cut", "data-ag-cut": "1", title: "Couper en deux tâches", "aria-label": "Couper « " + t.title + " » en deux tâches" }, "✂") : null;
     b.append(g, checkBtn(t),
       h("button", { type: "button", class: "ag-open", "data-open-task": t.id, "aria-label": t.title + ", " + hm(p.s) + "-" + hm(p.s + m) + (nth ? ", créneau " + (x.k + 1) + " sur " + x.n : "") },
         h("span", { class: "hm", text: (agMode === "jour" ? hm(p.s) + "-" + hm(p.s + m) : hm(p.s)) + nth }), h("span", { class: "tt", text: t.title })),
-      cut, h("div", { class: "ag-resize", title: "Glisser pour changer la durée" }));
+      cut || "", h("div", { class: "ag-resize", title: "Glisser pour changer la durée" }));   // sans ✂ : rien (append écrivait « null »)
     return b;
   }
   function paintAgNow() {
     const n = document.querySelector(".ag-now");
     if (!n) return;
-    const now = nowMins();
+    const now = nowMins() + (nowMins() < NIGHT ? 1440 : 0);   // après minuit : en bas de la colonne de la veille
     n.hidden = now < agStart || now > agEnd;
     n.style.top = agY(now) + "px";
   }
+  const nowCol = () => (nowMins() < NIGHT ? iso(addDays(today, -1)) : iso(today));   // colonne où passe la ligne de l'heure
   function renderAgendaTab() {
     const box = $("#agendaBox");
     box.textContent = "";
     const days = agDays(), tk = iso(today);
-    agStart = D0; agEnd = D1;   // 7 h - 22 h, élargi si une tâche ou un cours est en dehors
-    const evDay = new Map(days.map((d) => [iso(d), eventsFor(d).filter(passD)]));
+    agStart = D0; agEnd = DAY_END;   // 7 h - 2 h du matin (07/12), élargi si une tâche ou un cours commence plus tôt
+    const inNight = (e) => !e.allDay && e.sm < NIGHT && e.em <= NIGHT;   // cours entre minuit et 2 h : en bas de la colonne de la veille
+    const evDay = new Map(days.map((d) => [iso(d), eventsFor(d).filter((e) => passD(e) && !inNight(e))
+      .concat(eventsFor(addDays(d, 1)).filter((e) => passD(e) && inNight(e)).map((e) => Object.assign({}, e, { sm: e.sm + 1440, em: e.em + 1440 })))]));
     days.forEach((d) => slotPieces(iso(d)).forEach(({ p }) => { agStart = Math.min(agStart, Math.floor(p.s / 60) * 60); agEnd = Math.max(agEnd, Math.ceil((p.s + p.m) / 60) * 60); }));
-    evDay.forEach((list) => list.forEach((e) => { if (!e.allDay) { agStart = Math.min(agStart, Math.floor(e.sm / 60) * 60); agEnd = Math.max(agEnd, Math.min(1440, Math.ceil(e.em / 60) * 60)); } }));
+    evDay.forEach((list) => list.forEach((e) => { if (!e.allDay) { agStart = Math.min(agStart, Math.floor(e.sm / 60) * 60); agEnd = Math.max(agEnd, Math.min(DAY_END, Math.ceil(e.em / 60) * 60)); } }));
     const prev = h("button", { type: "button", class: "icon-btn", "data-ag": "prev", "aria-label": agMode === "jour" ? "Jour précédent" : "Semaine précédente" }, icon("back"));
     const next = h("button", { type: "button", class: "icon-btn flip", "data-ag": "next", "aria-label": agMode === "jour" ? "Jour suivant" : "Semaine suivante" }, icon("back"));
     const seg = h("div", { class: "seg", role: "group", "aria-label": "Vue de l'agenda" },
@@ -2561,7 +2570,7 @@ textarea.in{resize:vertical;min-height:48px}
     todo.slice(0, agShowAll ? todo.length : LIM).forEach((t) => place.append(agChip(t)));
     if (todo.length > LIM) place.append(h("button", { type: "button", class: "ag-more", "data-ag": "more" }, agShowAll ? "Moins" : "+ " + (todo.length - LIM) + " autres"));
     if (!todo.length) place.append(h("span", { class: "ag-empty", text: "Toutes tes tâches à faire sont placées." }));
-    place.append(h("p", { class: "hint", text: "Glisse une tâche sur la grille, à l'heure où tu comptes la faire : son échéance ne change pas. Pour la retirer de l'agenda, ramène-la ici. Pour l'étaler sur plusieurs créneaux, coupe un bloc avec ✂, ou raccourcis-le : ce qui reste de sa durée prévue revient ici. Touche une case vide de la grille pour créer une tâche déjà posée à cette heure." }));
+    place.append(h("p", { class: "hint", text: "Glisse une tâche sur la grille, à l'heure où tu comptes la faire : son échéance ne change pas. Pour la retirer de l'agenda, ramène-la ici. Pour découper ton travail, coupe un bloc avec ✂ : il devient deux tâches, chacune sa case et ses notes, à renommer si tu veux. Si tu raccourcis un bloc, ce qui reste de sa durée prévue revient ici. Touche une case vide de la grille pour créer une tâche déjà posée à cette heure." }));
     const grid = h("div", { class: "ag-grid" + (agMode === "semaine" ? " week" : ""), style: "--cols:" + days.length + ";--agh:" + AG_H + "px" });
     grid.append(h("div"));
     days.forEach((d) => {
@@ -2576,7 +2585,7 @@ textarea.in{resize:vertical;min-height:48px}
     }
     const H = agY(agEnd) + "px";
     const gut = h("div", { class: "ag-gut", style: "height:" + H });
-    for (let m = agStart; m < agEnd; m += 60) { const l = h("span", { text: (m / 60) + "h" }); l.style.top = agY(m) + "px"; gut.append(l); }
+    for (let m = agStart; m < agEnd; m += 60) { const l = h("span", { text: ((m / 60) % 24) + "h" }); l.style.top = agY(m) + "px"; gut.append(l); }
     grid.append(gut);
     days.forEach((d) => {
       const key = iso(d);
@@ -2585,7 +2594,7 @@ textarea.in{resize:vertical;min-height:48px}
         .concat(evDay.get(key).filter((e) => !e.allDay).map((e) => ({ ev: e, s: e.sm, e: Math.max(e.em, e.sm + 15) })));
       layoutLanes(items);
       items.forEach((x) => col.append(x.ev ? agEvBlock(x) : agBlock(x)));
-      if (key === tk) col.append(h("div", { class: "ag-now", "aria-hidden": "true" }));
+      if (key === nowCol()) col.append(h("div", { class: "ag-now", "aria-hidden": "true" }));
       grid.append(col);
     });
     const stale = extStale() ? h("p", { class: "err ag-stale", text: "Calendriers de l'iPhone : dernier envoi reçu " + ago(ext.recu_le) + ". Vérifie l'automatisation du raccourci « Envoyer à Cockpit »." }) : null;
@@ -2660,17 +2669,24 @@ textarea.in{resize:vertical;min-height:48px}
     const col = t.classList.contains("ag-col") ? t : null;   // case vide de la grille (pas un bloc, pas un cours)
     if (col && !agDrag) {   // 07/12 : nouvelle tâche déjà posée à ce jour et à ce quart d'heure
       const r = col.getBoundingClientRect();
-      const s = Math.max(0, Math.min(1440 - AG_SNAP, Math.floor((agStart + (ev.clientY - r.top) / AG_H * 60) / AG_SNAP) * AG_SNAP));
+      const s = Math.max(0, Math.min(DAY_END - AG_SNAP, Math.floor((agStart + (ev.clientY - r.top) / AG_H * 60) / AG_SNAP) * AG_SNAP));
       openTaskDialog(null, { d: filter !== "tout" ? filter : null, slot: { d: col.dataset.d, s: s } });
       return;
     }
-    if (cut) {   // ✂ (07/12) : le créneau devient deux créneaux qui se suivent ; on glisse ensuite l'un des deux ailleurs
+    if (cut) {   /* ✂ (07/12, revu le soir) : le bloc devient deux vraies tâches, même nom, chacune sa case, ses notes et son temps passé.
+                    La 1re garde la 1re moitié du créneau, ses autres créneaux et son temps passé ; la 2e prend la 2e moitié. */
       const pc = pieceOf(cut);
       if (!pc || pc.p.m < 30) return;
-      const p = pc.p, m1 = Math.min(p.m - 15, Math.max(15, agSnap(p.m / 2))), ps = pieces(pc.t).slice();
-      ps.splice(pc.k, 1, { d: p.d, s: p.s, m: m1 }, { d: p.d, s: p.s + m1, m: p.m - m1 });
-      setPieces(pc.t, ps); pc.t.upd = nowIso(); save(); renderAll();
-      toast("Coupée en deux : glisse un des morceaux ailleurs");
+      const t = pc.t, p = pc.p, m1 = Math.min(p.m - 15, Math.max(15, agSnap(p.m / 2))), m2 = p.m - m1, ps = pieces(t).slice();
+      ps.splice(pc.k, 1, { d: p.d, s: p.s, m: m1 });
+      setPieces(t, ps);
+      const n = mkTask({ title: t.title, d: t.d, th: t.th, due: t.due, obj: t.obj, ex: t.ex });
+      if (t.notes) n.notes = t.notes;   // notes reprises : chacune les modifie ensuite de son côté
+      if (t.dur) { n.dur = m2; t.dur = Math.max(15, placedMins(t), t.dur - m2); }   // durée prévue partagée, sans faire revenir la 1re dans « À placer »
+      setPieces(n, [{ d: p.d, s: p.s + m1, m: m2 }]);
+      n.o = endKey(n.due, n.id);
+      t.upd = nowIso(); S.tasks.push(n); markFresh(n.id); save(); renderAll();
+      toast("Coupée en deux tâches : chacune sa case et ses notes");
     }
     else if (a) {
       const k = a.dataset.ag;
@@ -2805,7 +2821,7 @@ textarea.in{resize:vertical;min-height:48px}
     const t = pc.t, m = pc.p.m;
     let d = pc.p.d, st = pc.p.s;
     if (ev.key === "ArrowUp") st = Math.max(0, st - AG_SNAP);
-    else if (ev.key === "ArrowDown") st = Math.min(1440 - m, st + AG_SNAP);
+    else if (ev.key === "ArrowDown") st = Math.min(DAY_END - m, st + AG_SNAP);
     else d = iso(addDays(fromIso(d), ev.key === "ArrowLeft" ? -1 : 1));
     const ns = { d: d, s: st, m: m }, ps = pieces(t).slice();
     ps[pc.k] = ns; setPieces(t, ps); t.upd = nowIso(); save();
