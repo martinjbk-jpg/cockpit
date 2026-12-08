@@ -177,6 +177,9 @@ h2 small{font-family:var(--f-mono);font-weight:500;font-size:12px;color:var(--mu
 .t-meta:empty{display:none}
 /* Échéance en gros à droite : la date, puis le délai (retard, aujourd'hui, demain, J-n) */
 .t-due{flex:none;display:flex;flex-direction:column;align-items:flex-end;text-align:right;line-height:1.15;padding-top:1px}
+button.t-due{border:0;background:transparent;color:inherit;font:inherit;padding:1px 4px 2px;margin:-1px -4px 0 0;border-radius:8px;cursor:pointer}
+button.t-due:hover{background:var(--sunk)}
+.newobj{display:grid;gap:6px;margin-top:8px}
 .t-due .d1{font-family:var(--f-display);font-weight:700;font-size:16px;white-space:nowrap;font-variant-numeric:tabular-nums}
 .t-due .d2{font-family:var(--f-mono);font-size:11.5px;color:var(--muted);white-space:nowrap;margin-top:2px}
 .t-due.late .d1,.t-due.late .d2{color:var(--late)}
@@ -1466,20 +1469,45 @@ textarea.in{resize:vertical;min-height:48px}
             timeMeta(t),
             t.notes ? h("span", { class: "has-notes" }, icon("note"), "Notes") : null,
             o ? h("span", { class: "t-obj", text: "↳ " + o.title }) : null,
-            t.ex ? h("span", { class: "tag", text: "exemple" }) : null)),
-        t.done ? null : dueBox(t.due)));
+            t.ex ? h("span", { class: "tag", text: "exemple" }) : null))),
+      t.done ? null : dueBox(t.due, t.id));
   }
   function timeMeta(t) {   // durée prévue, ou temps passé (« 45 min / 1 h » tant que la tâche est à faire)
     const sp = spent(t);
     if (!sp) return t.dur ? h("span", { class: "dur", title: "Durée prévue", text: durLabel(t.dur) }) : null;
     return spentBadge(sp, durLabel(sp) + (t.dur && !t.done ? " / " + durLabel(t.dur) : ""));
   }
-  function dueBox(due) {   // date en gros à droite ; rien pour une tâche sans date
+  function dueBox(due, id) {   // date en gros à droite ; rien pour une tâche sans date. Touchée : menu pour décaler l'échéance (08/12)
     if (!due) return null;
     const dt = fromIso(due), n = dayDiff(dt, today);
     const d1 = Math.abs(n) < 7 ? cap(fWdS.format(dt)).replace(".", "") + " " + dt.getDate() : fDM.format(dt);
     const d2 = n < 0 ? "retard " + (-n) + " j" : n === 0 ? "aujourd'hui" : n === 1 ? "demain" : "J-" + n;
-    return h("span", { class: "t-due" + (n < 0 ? " late" : n === 0 ? " today" : "") }, h("span", { class: "d1", text: d1 }), h("span", { class: "d2", text: d2 }));
+    return h(id ? "button" : "span", { type: id ? "button" : null, class: "t-due" + (n < 0 ? " late" : n === 0 ? " today" : ""), "data-due-task": id || null, title: id ? "Décaler l'échéance" : null },
+      h("span", { class: "d1", text: d1 }), h("span", { class: "d2", text: d2 }));
+  }
+  function openDueMenu(t) {   // décaler l'échéance en un geste ; le créneau dans l'agenda ne bouge pas
+    const set = (v) => {
+      if (!S.tasks.includes(t)) return;
+      const moved = (t.due || null) !== (v || null);
+      t.due = v; t.upd = nowIso();
+      if (moved) t.o = endKey(v, t.id);
+      save(); closeSheet(); renderAll();
+      toast(v ? "Échéance : " + fWdS.format(fromIso(v)).replace(".", "") + " " + fromIso(v).getDate() + " " + fMonth.format(fromIso(v)) : "Échéance retirée");
+    };
+    const nextMon = iso(addDays(monday, 7));
+    const opts = [["Demain", iso(addDays(today, 1))], ["Lundi prochain", nextMon], ["Dans une semaine", iso(addDays(today, 7))]];
+    const btns = opts.map((o, i) => { const b = h("button", { type: "button", class: "primary", id: "dueMenu" + i }, o[0]); b.addEventListener("click", () => set(o[1])); return b; });
+    const dateIn = h("input", { type: "date", id: "dueMenuDate", class: "in", "aria-label": "Autre date" });
+    dateIn.value = t.due || "";
+    const pick = h("button", { type: "button", class: "act small", id: "dueMenuPick" }, "Prendre cette date");
+    pick.addEventListener("click", () => { const v = validIso(dateIn.value); if (v) set(v); else dateIn.focus(); });
+    const none = h("button", { type: "button", class: "act small", id: "dueMenuNone" }, "Sans date");
+    none.addEventListener("click", () => set(null));
+    openSheet("Décaler « " + (t.title.length > 50 ? t.title.slice(0, 50) + "…" : t.title) + " »", [
+      h("div", { class: "time-add" }, btns),
+      field("Ou une autre date", [h("div", { class: "time-add" }, dateIn, pick, none)], "dueMenuDate"),
+      t.slot ? h("p", { class: "hint", text: "Seule l'échéance change : le créneau dans l'agenda reste où il est." }) : null
+    ], [cancelBtn()]);
   }
   function gripBtn(t) {
     const g = h("button", { type: "button", class: "grip", "aria-label": "Déplacer « " + t.title + " » (flèches haut et bas)", title: "Glisser pour changer l'ordre" });
@@ -1643,16 +1671,29 @@ textarea.in{resize:vertical;min-height:48px}
     const titleIn = h("textarea", { id: "f-title", class: "in", rows: "2", placeholder: "Ex. Relancer le partenaire" });
     titleIn.value = st.title;
     const err = h("p", { class: "err", hidden: true }, "Donne un titre à la tâche.");
+    /* Objectif (08/12) : seulement ceux du domaine choisi ; avec un thème, ceux du thème puis ceux du domaine sans thème.
+       « + Nouvel objectif… » ouvre un champ sur place : l'objectif est créé (dans ce domaine et ce thème) en enregistrant la tâche. */
     const objSel = h("select", { id: "f-obj", class: "in" });
+    const newObjIn = h("input", { type: "text", id: "f-newobj", class: "in", maxlength: "300", placeholder: "Ex. Réussir le partiel d'hydraulique" });
+    const newObjErr = h("p", { class: "err", hidden: true }, "Donne un nom au nouvel objectif, ou choisis « Aucun objectif ».");
+    const newObjHint = h("p", { class: "hint" });
+    const newObjBox = h("div", { class: "newobj", hidden: true }, newObjIn, newObjErr, newObjHint);
+    let newObj = false;
+    const objFits = (o) => o.d === st.d && (!st.th || !o.th || o.th === st.th);
     const fillObj = () => {
       objSel.textContent = "";
       objSel.append(h("option", { value: "" }, "Aucun objectif"));
-      const score = (o) => (o.d === st.d ? 0 : 2) + (st.th && o.th === st.th ? 0 : 1);
-      S.objectives.slice().sort((a, b) => (score(a) - score(b)) || a.title.localeCompare(b.title, "fr")).forEach((o) => {
-        const op = h("option", { value: o.id }, o.title + (o.d !== st.d ? " (" + dom(o.d).label + ")" : ""));
-        if (o.id === st.obj) op.selected = true;
+      const list = S.objectives.filter(objFits).sort((a, b) => ((a.th ? 0 : 1) - (b.th ? 0 : 1)) || a.title.localeCompare(b.title, "fr"));
+      list.forEach((o) => {
+        const op = h("option", { value: o.id }, o.title + (st.th && !o.th ? " (tout le domaine)" : ""));
+        if (o.id === st.obj && !newObj) op.selected = true;
         objSel.append(op);
       });
+      const nw = h("option", { value: "__new" }, "+ Nouvel objectif…");
+      if (newObj) nw.selected = true;
+      objSel.append(nw);
+      const th = st.th && S.themes.find((x) => x.id === st.th);
+      newObjHint.textContent = "Créé dans " + dom(st.d).label + (th ? " › " + th.label : "") + " en enregistrant la tâche.";
     };
     const thF = themeField(st, (v) => {
       const o = st.obj && S.objectives.find((x) => x.id === st.obj);
@@ -1668,6 +1709,9 @@ textarea.in{resize:vertical;min-height:48px}
     });
     fillObj();
     objSel.addEventListener("change", () => {
+      newObj = objSel.value === "__new";
+      newObjBox.hidden = !newObj; newObjErr.hidden = true;
+      if (newObj) { st.obj = null; setTimeout(() => newObjIn.focus(), 30); return; }
       st.obj = objSel.value || null;
       const o = st.obj && S.objectives.find((x) => x.id === st.obj);
       if (o) {
@@ -1770,6 +1814,8 @@ textarea.in{resize:vertical;min-height:48px}
     saveBtn.addEventListener("click", () => {
       const title = titleIn.value.trim();
       if (!title) { err.hidden = false; titleIn.focus(); return; }
+      const newObjTitle = newObj ? newObjIn.value.trim() : "";
+      if (newObj && !newObjTitle) { newObjErr.hidden = false; newObjIn.focus(); return; }
       const vals = { title: title.slice(0, 300), d: st.d, th: st.th, due: st.due, dur: st.dur, obj: st.obj };
       const ps = [];
       for (const r of slotRows) {
@@ -1784,6 +1830,7 @@ textarea.in{resize:vertical;min-height:48px}
         const m = Math.max(5, Math.min(m0, DAY_END - q.s));
         return { d: q.d, s: q.s, m: m };
       }).filter(Boolean);
+      if (newObjTitle) { const o = mkObj({ title: newObjTitle.slice(0, 300), d: st.d, th: st.th }); S.objectives.push(o); vals.obj = o.id; }   // après les vérifications : rien de créé si la fiche reste ouverte
       const notes = notesIn.value.slice(0, 20000);
       clearTimeout(notesTimer); notesTimer = null;
       if (task) {
@@ -1800,7 +1847,7 @@ textarea.in{resize:vertical;min-height:48px}
       if (preset.fromNote) removeNote(preset.fromNote);
       if (preset.fromIdea) removeIdea(preset.fromIdea);
       save(); closeSheet(); renderAll();
-      toast(task ? "Tâche modifiée" : "Tâche ajoutée dans " + scopeLabel(vals) + (view === "semaine" ? (slots.length ? ", posée dans l'agenda" : ", à placer") : ""));
+      toast((task ? "Tâche modifiée" : "Tâche ajoutée dans " + scopeLabel(vals) + (view === "semaine" ? (slots.length ? ", posée dans l'agenda" : ", à placer") : "")) + (newObjTitle ? " · objectif « " + newObjTitle.slice(0, 40) + " » créé" : ""));
     });
     const actions = [saveBtn, cancelBtn()];
     let focusGo = null;
@@ -1850,7 +1897,7 @@ textarea.in{resize:vertical;min-height:48px}
       task ? field("Temps passé", [timeBox, h("p", { class: "hint", text: "Seul le temps que tu mets ici compte (cocher la tâche n'ajoute rien). Enregistré tout de suite, jour par jour si la tâche s'étale." })]) : null,
       field("Domaine", [domRow]),
       field("Thème", [thF.el]),
-      field("Objectif", [objSel], "f-obj"),
+      field("Objectif", [objSel, newObjBox], "f-obj"),
       field("Échéance", [dueRow, dateIn]),
       field("Dans l'agenda (facultatif)", [slotList, moreSlot, slotErr, h("p", { class: "hint", text: "Quand tu comptes la faire, en un ou plusieurs créneaux. Tu peux aussi la glisser sur la grille de l'onglet Agenda. ✂ sur un bloc la coupe en deux tâches (chacune sa case et ses notes)." })]),
       field("Durée prévue (facultatif)", [durRow]),
@@ -3102,6 +3149,8 @@ textarea.in{resize:vertical;min-height:48px}
     if (!(t instanceof Element)) return;
     const chk = t.closest(".check[data-id]");
     if (chk) { toggleTask(chk.dataset.id, chk); return; }
+    const dm = t.closest("[data-due-task]");
+    if (dm) { const task = S.tasks.find((x) => x.id === dm.dataset.dueTask); if (task) openDueMenu(task); return; }
     const oe = t.closest("[data-open-evt]");
     if (oe) { const e = S.events.find((x) => x.id === oe.dataset.openEvt); if (e) openEventDialog(e); return; }
     const op = t.closest("[data-open-task]");
