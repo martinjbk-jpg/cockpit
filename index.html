@@ -1527,6 +1527,49 @@ textarea.in{resize:vertical;min-height:48px}
     return row;
   }
   const domainChoices = () => S.domains.map((d) => ({ v: d.id, label: d.label, cls: "dchoice k-" + d.color }));
+  /* Choix de l'objectif dans la fiche d'une tâche ou d'une idée (08/12) : seulement ceux du domaine choisi ; avec un thème,
+     ceux du thème puis ceux du domaine sans thème. « + Nouvel objectif… » ouvre un champ sur place : l'objectif est créé
+     (dans ce domaine et ce thème) à l'enregistrement de la fiche, jamais si on annule. */
+  function objPicker(st, selId, newId, what) {
+    const sel = h("select", { id: selId, class: "in" });
+    const newIn = h("input", { type: "text", id: newId, class: "in", maxlength: "300", placeholder: "Ex. Réussir le partiel d'hydraulique" });
+    const newErr = h("p", { class: "err", hidden: true }, "Donne un nom au nouvel objectif, ou choisis « Aucun objectif ».");
+    const newHint = h("p", { class: "hint" });
+    const box = h("div", { class: "newobj", hidden: true }, newIn, newErr, newHint);
+    let isNew = false;
+    const fits = (o) => o.d === st.d && (!st.th || !o.th || o.th === st.th);
+    const api = { sel: sel, box: box, onPick: null };
+    api.fill = () => {
+      sel.textContent = "";
+      sel.append(h("option", { value: "" }, "Aucun objectif"));
+      S.objectives.filter(fits).sort((a, b) => ((a.th ? 0 : 1) - (b.th ? 0 : 1)) || a.title.localeCompare(b.title, "fr")).forEach((o) => {
+        const op = h("option", { value: o.id }, o.title + (st.th && !o.th ? " (tout le domaine)" : ""));
+        if (o.id === st.obj && !isNew) op.selected = true;
+        sel.append(op);
+      });
+      const nw = h("option", { value: "__new" }, "+ Nouvel objectif…");
+      if (isNew) nw.selected = true;
+      sel.append(nw);
+      const th = st.th && S.themes.find((x) => x.id === st.th);
+      newHint.textContent = "Créé dans " + dom(st.d).label + (th ? " › " + th.label : "") + " en enregistrant " + what + ".";
+    };
+    sel.addEventListener("change", () => {
+      isNew = sel.value === "__new";
+      box.hidden = !isNew; newErr.hidden = true;
+      if (isNew) { st.obj = null; setTimeout(() => newIn.focus(), 30); return; }
+      st.obj = sel.value || null;
+      const o = st.obj && S.objectives.find((x) => x.id === st.obj);
+      if (o && api.onPick) api.onPick(o);
+    });
+    api.newTitle = () => {   // "" : pas de nouvel objectif ; false : nom manquant (message affiché) ; sinon le nom
+      if (!isNew) return "";
+      const v = newIn.value.trim();
+      if (!v) { newErr.hidden = false; newIn.focus(); return false; }
+      return v;
+    };
+    api.create = (title) => { const o = mkObj({ title: title.slice(0, 300), d: st.d, th: st.th }); S.objectives.push(o); return o.id; };
+    return api;
+  }
   function themeField(st, onChange) {
     const wrap = h("div");
     let row = null;
@@ -1671,30 +1714,7 @@ textarea.in{resize:vertical;min-height:48px}
     const titleIn = h("textarea", { id: "f-title", class: "in", rows: "2", placeholder: "Ex. Relancer le partenaire" });
     titleIn.value = st.title;
     const err = h("p", { class: "err", hidden: true }, "Donne un titre à la tâche.");
-    /* Objectif (08/12) : seulement ceux du domaine choisi ; avec un thème, ceux du thème puis ceux du domaine sans thème.
-       « + Nouvel objectif… » ouvre un champ sur place : l'objectif est créé (dans ce domaine et ce thème) en enregistrant la tâche. */
-    const objSel = h("select", { id: "f-obj", class: "in" });
-    const newObjIn = h("input", { type: "text", id: "f-newobj", class: "in", maxlength: "300", placeholder: "Ex. Réussir le partiel d'hydraulique" });
-    const newObjErr = h("p", { class: "err", hidden: true }, "Donne un nom au nouvel objectif, ou choisis « Aucun objectif ».");
-    const newObjHint = h("p", { class: "hint" });
-    const newObjBox = h("div", { class: "newobj", hidden: true }, newObjIn, newObjErr, newObjHint);
-    let newObj = false;
-    const objFits = (o) => o.d === st.d && (!st.th || !o.th || o.th === st.th);
-    const fillObj = () => {
-      objSel.textContent = "";
-      objSel.append(h("option", { value: "" }, "Aucun objectif"));
-      const list = S.objectives.filter(objFits).sort((a, b) => ((a.th ? 0 : 1) - (b.th ? 0 : 1)) || a.title.localeCompare(b.title, "fr"));
-      list.forEach((o) => {
-        const op = h("option", { value: o.id }, o.title + (st.th && !o.th ? " (tout le domaine)" : ""));
-        if (o.id === st.obj && !newObj) op.selected = true;
-        objSel.append(op);
-      });
-      const nw = h("option", { value: "__new" }, "+ Nouvel objectif…");
-      if (newObj) nw.selected = true;
-      objSel.append(nw);
-      const th = st.th && S.themes.find((x) => x.id === st.th);
-      newObjHint.textContent = "Créé dans " + dom(st.d).label + (th ? " › " + th.label : "") + " en enregistrant la tâche.";
-    };
+    const op = objPicker(st, "f-obj", "f-newobj", "la tâche"), objSel = op.sel, fillObj = op.fill;
     const thF = themeField(st, (v) => {
       const o = st.obj && S.objectives.find((x) => x.id === st.obj);
       if (o && o.th && o.th !== v) st.obj = null;
@@ -1708,19 +1728,12 @@ textarea.in{resize:vertical;min-height:48px}
       fillObj();
     });
     fillObj();
-    objSel.addEventListener("change", () => {
-      newObj = objSel.value === "__new";
-      newObjBox.hidden = !newObj; newObjErr.hidden = true;
-      if (newObj) { st.obj = null; setTimeout(() => newObjIn.focus(), 30); return; }
-      st.obj = objSel.value || null;
-      const o = st.obj && S.objectives.find((x) => x.id === st.obj);
-      if (o) {
-        if (o.d !== st.d) { st.d = o.d; domRow.set(o.d); }
-        if (o.th) st.th = o.th;
-        thF.redraw();
-        fillObj();
-      }
-    });
+    op.onPick = (o) => {
+      if (o.d !== st.d) { st.d = o.d; domRow.set(o.d); }
+      if (o.th) st.th = o.th;
+      thF.redraw();
+      fillObj();
+    };
     const q = quickDates();
     const dateIn = h("input", { type: "date", id: "f-due", class: "in", "aria-label": "Date d'échéance" });
     dateIn.value = st.due || "";
@@ -1814,8 +1827,8 @@ textarea.in{resize:vertical;min-height:48px}
     saveBtn.addEventListener("click", () => {
       const title = titleIn.value.trim();
       if (!title) { err.hidden = false; titleIn.focus(); return; }
-      const newObjTitle = newObj ? newObjIn.value.trim() : "";
-      if (newObj && !newObjTitle) { newObjErr.hidden = false; newObjIn.focus(); return; }
+      const newObjTitle = op.newTitle();
+      if (newObjTitle === false) return;   // « + Nouvel objectif » sans nom : message sous le champ
       const vals = { title: title.slice(0, 300), d: st.d, th: st.th, due: st.due, dur: st.dur, obj: st.obj };
       const ps = [];
       for (const r of slotRows) {
@@ -1830,7 +1843,7 @@ textarea.in{resize:vertical;min-height:48px}
         const m = Math.max(5, Math.min(m0, DAY_END - q.s));
         return { d: q.d, s: q.s, m: m };
       }).filter(Boolean);
-      if (newObjTitle) { const o = mkObj({ title: newObjTitle.slice(0, 300), d: st.d, th: st.th }); S.objectives.push(o); vals.obj = o.id; }   // après les vérifications : rien de créé si la fiche reste ouverte
+      if (newObjTitle) vals.obj = op.create(newObjTitle);   // après les vérifications : rien de créé si la fiche reste ouverte
       const notes = notesIn.value.slice(0, 20000);
       clearTimeout(notesTimer); notesTimer = null;
       if (task) {
@@ -1897,7 +1910,7 @@ textarea.in{resize:vertical;min-height:48px}
       task ? field("Temps passé", [timeBox, h("p", { class: "hint", text: "Seul le temps que tu mets ici compte (cocher la tâche n'ajoute rien). Enregistré tout de suite, jour par jour si la tâche s'étale." })]) : null,
       field("Domaine", [domRow]),
       field("Thème", [thF.el]),
-      field("Objectif", [objSel, newObjBox], "f-obj"),
+      field("Objectif", [objSel, op.box], "f-obj"),
       field("Échéance", [dueRow, dateIn]),
       field("Dans l'agenda (facultatif)", [slotList, moreSlot, slotErr, h("p", { class: "hint", text: "Quand tu comptes la faire, en un ou plusieurs créneaux. Tu peux aussi la glisser sur la grille de l'onglet Agenda. ✂ sur un bloc la coupe en deux tâches (chacune sa case et ses notes)." })]),
       field("Durée prévue (facultatif)", [durRow]),
@@ -1994,17 +2007,7 @@ textarea.in{resize:vertical;min-height:48px}
     }
 
     /* Objectif (facultatif) : il range l'idée dans sa carte ; domaine et thème suivent l'objectif, comme pour une tâche */
-    const objSel = h("select", { id: "f-iobj", class: "in" });
-    const fillObj = () => {
-      objSel.textContent = "";
-      objSel.append(h("option", { value: "" }, "Aucun objectif"));
-      const score = (o) => (o.d === st.d ? 0 : 2) + (st.th && o.th === st.th ? 0 : 1);
-      S.objectives.slice().sort((a, b) => (score(a) - score(b)) || a.title.localeCompare(b.title, "fr")).forEach((o) => {
-        const op = h("option", { value: o.id }, o.title + (o.d !== st.d ? " (" + dom(o.d).label + ")" : ""));
-        if (o.id === st.obj) op.selected = true;
-        objSel.append(op);
-      });
-    };
+    const op = objPicker(st, "f-iobj", "f-inewobj", "l'idée"), objSel = op.sel, fillObj = op.fill;
     const thF = themeField(st, (v) => {
       const o = st.obj && S.objectives.find((x) => x.id === st.obj);
       if (o && o.th && o.th !== v) st.obj = null;
@@ -2018,22 +2021,20 @@ textarea.in{resize:vertical;min-height:48px}
       fillObj();
     });
     fillObj();
-    objSel.addEventListener("change", () => {
-      st.obj = objSel.value || null;
-      const o = st.obj && S.objectives.find((x) => x.id === st.obj);
-      if (o) {
-        if (o.d !== st.d) { st.d = o.d; domRow.set(o.d); }
-        if (o.th) st.th = o.th;
-        thF.redraw();
-        fillObj();
-      }
-    });
+    op.onPick = (o) => {
+      if (o.d !== st.d) { st.d = o.d; domRow.set(o.d); }
+      if (o.th) st.th = o.th;
+      thF.redraw();
+      fillObj();
+    };
 
     const saveBtn = h("button", { type: "button", class: "primary" }, idea ? "Enregistrer" : "Ajouter l'idée");
     saveBtn.addEventListener("click", () => {
       const text = textIn.value.trim();
       if (!text) { err.hidden = false; textIn.focus(); return; }
-      const obj = st.obj && S.objectives.find((x) => x.id === st.obj) ? st.obj : null;
+      const newObjTitle = op.newTitle();
+      if (newObjTitle === false) return;
+      const obj = newObjTitle ? op.create(newObjTitle) : st.obj && S.objectives.find((x) => x.id === st.obj) ? st.obj : null;
       const vals = { text: text.slice(0, 2000), d: st.d, th: st.th };
       const notes = notesIn.value.slice(0, 20000);
       clearTimeout(notesTimer); notesTimer = null;
@@ -2046,7 +2047,7 @@ textarea.in{resize:vertical;min-height:48px}
       if (preset.fromNote) removeNote(preset.fromNote);
       save(); closeSheet(); renderAll();
       const o = obj && S.objectives.find((x) => x.id === obj);
-      toast(idea ? "Idée modifiée" : "Idée rangée dans " + (o ? "l'objectif « " + o.title + " »" : scopeLabel(vals)));
+      toast((idea ? "Idée modifiée" : "Idée rangée dans " + (o ? "l'objectif « " + o.title + " »" : scopeLabel(vals))) + (newObjTitle ? (idea ? " · objectif « " + newObjTitle.slice(0, 40) + " » créé" : " (nouvel objectif)") : ""));
     });
     const actions = [saveBtn, cancelBtn()];
     if (idea) actions.push(h("span", { class: "spacer" }), dangerButton("Supprimer", () => (notesIn.value.trim() ? "Confirmer : efface aussi ses notes" : "Confirmer la suppression"), () => {
@@ -2058,7 +2059,7 @@ textarea.in{resize:vertical;min-height:48px}
       field("Notes", idea ? [notesIn, h("p", { class: "hint", text: "Enregistrées au fur et à mesure." })] : [notesIn], "f-inotes"),
       field("Domaine", [domRow]),
       field("Thème", [thF.el]),
-      field("Objectif (facultatif)", [objSel, h("p", { class: "hint", text: "L'idée apparaît dans la carte de l'objectif. Elle ne compte pas dans son avancement et ne va jamais dans l'agenda." })], "f-iobj")
+      field("Objectif (facultatif)", [objSel, op.box, h("p", { class: "hint", text: "L'idée apparaît dans la carte de l'objectif. Elle ne compte pas dans son avancement et ne va jamais dans l'agenda." })], "f-iobj")
     ], actions);
     if (idea) { sheetCloser = () => { saveNotes(); if (notesSaved) renderAll(); }; sheetFlush = saveNotes; }
     if (!idea && !preset.text) setTimeout(() => textIn.focus(), 60);
